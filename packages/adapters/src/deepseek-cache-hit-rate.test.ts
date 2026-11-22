@@ -1,9 +1,9 @@
 import type { Api, Context, Message, Model } from "@earendil-works/pi-ai";
 import type { AgentRunRequest, CacheCapabilities } from "@rakazo/adapter-kit";
 import { describe, expect, it } from "vitest";
-import { ContextCacheTracker } from "./context-selection.js";
+import { ContextCacheTracker } from "./runtime/context/context-selection.js";
 import { resolveCacheCapabilities } from "./provider-cache-defaults.js";
-import { createRuntimeContextPolicy } from "./runtime-context.js";
+import { createRuntimeContextPolicy } from "./runtime/context/runtime-context.js";
 
 const HOUR = 60 * 60 * 1000;
 const INSTRUCTIONS = "You are a Rakazo bot. Stable instructions only.";

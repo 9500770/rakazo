@@ -6,7 +6,7 @@ import {
   resolveUserDevice,
   safeDeviceLabel,
 } from "./user-device-alias.js";
-import type { UserDeviceGateway } from "./user-device-protocol.js";
+import type { UserDeviceGateway } from "./computers/host/user-device-protocol.js";
 
 describe("computerAlias", () => {
   it("slugs the name and appends the last four of the device id", () => {

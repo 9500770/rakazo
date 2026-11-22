@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import type { RunContext } from "./run-context.js";
-import type { ToolCall } from "./run-tool-gate.js";
+import type { RunContext } from "./runs/assembly/run-context.js";
+import type { ToolCall } from "./runs/tools/run-tool-gate.js";
 import { userComputerPolicy, userComputerPolicyGate } from "./run-tools-user-computer-policy.js";
 import { computerAlias, resolveUserDevice } from "./user-device-alias.js";
-import type { UserDeviceGateway } from "./user-device-protocol.js";
+import type { UserDeviceGateway } from "./computers/host/user-device-protocol.js";
 
 const choices = [
   { deviceId: "device-1", name: "Laptop", platform: "darwin" },

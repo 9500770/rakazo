@@ -1,9 +1,9 @@
 import { approvalModeFromPreference } from "@rakazo/core";
 import { z } from "zod";
-import type { RunContext } from "./run-context.js";
-import { isRunTainted, refuseOwnerSettingsChange } from "./run-context.js";
-import { isSubagentToolExecution } from "./run-effects.js";
-import type { ToolCall } from "./run-tool-gate.js";
+import type { RunContext } from "./runs/assembly/run-context.js";
+import { isRunTainted, refuseOwnerSettingsChange } from "./runs/assembly/run-context.js";
+import { isSubagentToolExecution } from "./runs/lifecycle/run-effects.js";
+import type { ToolCall } from "./runs/tools/run-tool-gate.js";
 import type { UserComputerPolicyRow } from "./user-computer-policy.js";
 import {
   describeUserComputerPolicy,
@@ -11,7 +11,7 @@ import {
   userComputerPolicyExpiry,
 } from "./user-computer-policy.js";
 import { userComputerPolicyStore } from "./user-computer-policy-store.js";
-import { USER_COMPUTER_POLICY_TOOL } from "./user-computer-tools.js";
+import { USER_COMPUTER_POLICY_TOOL } from "./computers/host/user-computer-tools.js";
 import type { UserDeviceChoice } from "./user-device-alias.js";
 import {
   computerAlias,

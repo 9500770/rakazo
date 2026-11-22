@@ -1,4 +1,4 @@
-import type { UserDevice, UserDeviceGateway } from "./user-device-protocol.js";
+import type { UserDevice, UserDeviceGateway } from "./computers/host/user-device-protocol.js";
 
 /** One of the user's computers, addressable by alias, full deviceId, or exact name. */
 export interface UserDeviceChoice extends UserDevice {

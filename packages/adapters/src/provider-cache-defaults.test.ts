@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolvePiCacheRetention } from "./pi-cache-retention.js";
+import { resolvePiCacheRetention } from "./runtime/pi/usage/pi-cache-retention.js";
 import { PROVIDER_CACHE_PROFILES, resolveCacheCapabilities } from "./provider-cache-defaults.js";
 
 const deepseekChat = { api: "openai-completions" as const };

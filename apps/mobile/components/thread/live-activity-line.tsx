@@ -4,8 +4,8 @@ import { formatCompactDuration, toolActivityKind, toolNameFromLabel } from "@rak
 import { typeScale } from "@rakazo/ui-tokens";
 import { useEffect, useState } from "react";
 import { Text, View } from "react-native";
-import type { MobileMessage } from "../../lib/mobile-types";
-import type { useMobileTokens } from "../../lib/native";
+import type { MobileMessage } from "../../lib/api/mobile-types";
+import type { useMobileTokens } from "../../lib/native/native";
 
 type MobileTokens = ReturnType<typeof useMobileTokens>;
 
