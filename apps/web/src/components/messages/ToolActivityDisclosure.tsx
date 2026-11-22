@@ -1,7 +1,7 @@
 import { Plural, Trans } from "@lingui/react/macro";
 import { ChatMarkdown } from "@rakazo/chat-ui/web";
 import type { ThreadMessage } from "@rakazo/contracts";
-import { formatCompactDuration } from "@rakazo/core";
+import { formatCompactDuration, toolActivityKind, toolNameFromLabel } from "@rakazo/core";
 import {
   Collapsible,
   CollapsibleContent,
@@ -15,6 +15,14 @@ import { toolStepCount } from "../../lib/chat/tool-activity-view";
 type ToolStep = Extract<ThreadMessage["blocks"][number], { kind: "steps" }>["steps"][number];
 
 /** While a run is live, only the most recent steps are listed so a long run does not push the chat down. */
+type ActivityKind = "reading" | "writing" | "computer" | "working";
+
+/** The kind of work the newest step stands for, so the header names the activity, not the tool. */
+export function stepsActivityKind(steps: readonly ToolStep[]): ActivityKind {
+  const label = steps.at(-1)?.label;
+  return label ? toolActivityKind(toolNameFromLabel(label)) : "working";
+}
+
 export const LIVE_TOOL_STEP_WINDOW = 6;
 
 export function ToolSteps({
