@@ -326,6 +326,8 @@ export function computerProxyPolicyJson(proxy: string, noProxy: string) {
     null,
     2,
   )}\n`;
+}
+
 /** The computer environment variable rakazo-browser reads for --proxy-pac-url. */
 export const BROWSER_PROXY_PAC_ENV = "RAKAZO_BROWSER_PROXY_PAC_URL";
 // Chromium takes the PAC script as one argument; a data: URL holds the whole script.

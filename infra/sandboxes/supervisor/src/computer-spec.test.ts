@@ -314,6 +314,13 @@ describe("graphical computer spec", () => {
   });
 
   it("hands computers the browser PAC URL only when configured", () => {
+    const base = {
+      name: "rakazo-bot-x",
+      image: "img",
+      botId: "x",
+      spaceId: "s",
+      homePath: "/data/x",
+    };
     const pac = "https://proxy.example.com/proxy.pac";
     const unset = containerCreateOptions(base).Env;
     expect(unset.some((entry) => entry.startsWith("RAKAZO_BROWSER_PROXY_PAC_URL="))).toBe(false);
