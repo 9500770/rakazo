@@ -7,6 +7,7 @@ import { uploadSizeFromEnv } from "@rakazo/core";
 import { loadRootEnv } from "@rakazo/core/node/load-root-env";
 import { resolveSupervisorToken } from "@rakazo/core/node/secrets-guard";
 import Docker from "dockerode";
+import { resolveComputerGpu } from "./computer-gpu.js";
 import { computerImageEnsurer } from "./computer-image.js";
 import {
   assertComputerMountSources,
@@ -56,6 +57,8 @@ assertComputerMountSources(
 export const computerProxy = resolveComputerProxy();
 export const computerNoProxy = resolveComputerNoProxy();
 export const computerProxyEnvironment = computerProxyEnv(computerProxy, computerNoProxy);
+// A configured render node the supervisor cannot see or verify stops it here, at startup.
+export const computerGpu = resolveComputerGpu();
 
 /**
  * The Chromium policy file mounted into every computer. Written inside the supervisor's data

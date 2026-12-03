@@ -3,27 +3,12 @@ import type { AgentToolExecutionResult, ProcessEvent } from "@rakazo/adapter-kit
 import type { ActionApprovalResolved, ApprovalMode } from "@rakazo/core";
 import { planActionGate, redactSecrets } from "@rakazo/core";
 import { sandboxCommandTimeoutMs } from "@rakazo/core/node/sandbox-command";
+import { bestEffort, getLogger } from "@rakazo/logging";
 import { z } from "zod";
 import type { HostComputerEnvironment } from "../../computers/host/host-computer-protocol.js";
 import { nativeShellCommandArgv } from "../../computers/host/native-shell.js";
-import type {
-  HostScreenAction,
-  HostScreenActResult,
-  HostScreenObservation,
-} from "../../computers/screens/host-screen.js";
-import { HOST_SCREEN_MAX_ACTIONS, hostScreenAction } from "../../computers/screens/host-screen.js";
-import type { RunContext } from "../assembly/run-context.js";
-import type { ToolCall } from "./run-tool-gate.js";
 import {
-  isRunningShellCommand,
-  observeShellCommand,
-  SHELL_STILL_RUNNING_NOTICE,
-} from "../../computers/sandbox/shell-command-stream.js";
-import { userComputerApprovalMode, userComputerGrantTtlMs } from "../../user-computer-approval.js";
-import type { UserComputerPolicyRow } from "../../user-computer-policy.js";
-import { activeUserComputerPolicy, USER_COMPUTER_POLICY_ALL } from "../../user-computer-policy.js";
-import { userComputerPolicyStore } from "../../user-computer-policy-store.js";
-import {
+  hasScreenControl,
   USER_COMPUTER_ACT_TOOL,
   USER_COMPUTER_OBSERVE_TOOL,
   USER_COMPUTER_POLICY_TOOL,
@@ -32,6 +17,27 @@ import {
   USER_COMPUTER_TOOLS,
   userComputerAppName,
 } from "../../computers/host/user-computer-tools.js";
+import type {
+  UserComputerSummary,
+  UserDevice,
+  UserDeviceGateway,
+} from "../../computers/host/user-device-protocol.js";
+import {
+  isRunningShellCommand,
+  observeShellCommand,
+  SHELL_STILL_RUNNING_NOTICE,
+} from "../../computers/sandbox/shell-command-stream.js";
+import type {
+  HostScreenAction,
+  HostScreenActResult,
+  HostScreenObservation,
+} from "../../computers/screens/host-screen.js";
+import { HOST_SCREEN_MAX_ACTIONS, hostScreenAction } from "../../computers/screens/host-screen.js";
+import { USE_TOOL } from "../../tools/builtin.tool-definition.js";
+import { userComputerApprovalMode, userComputerGrantTtlMs } from "../../user-computer-approval.js";
+import type { UserComputerPolicyRow } from "../../user-computer-policy.js";
+import { activeUserComputerPolicy, USER_COMPUTER_POLICY_ALL } from "../../user-computer-policy.js";
+import { userComputerPolicyStore } from "../../user-computer-policy-store.js";
 import type { UserDeviceChoice } from "../../user-device-alias.js";
 import {
   computerAlias,
@@ -40,9 +46,12 @@ import {
   safeDeviceLabel,
   userDevicePicker,
 } from "../../user-device-alias.js";
-import type { UserDeviceGateway } from "../../computers/host/user-device-protocol.js";
+import type { RunContext } from "../assembly/run-context.js";
+import { isRunTaintedBeyondOwnComputer } from "../assembly/run-context.js";
+import type { ToolCall } from "./run-tool-gate.js";
 
 export {
+  hasScreenControl,
   USER_COMPUTER_ACT_TOOL,
   USER_COMPUTER_OBSERVE_TOOL,
   USER_COMPUTER_POLICY_TOOL,
@@ -64,9 +73,16 @@ export type UserComputerState =
 const USER_COMPUTER_UNAVAILABLE =
   'The user\'s computer is not connected. If the task needs it, ask them to open the Rakazo desktop app and turn on "Let bots use this computer" in its settings.';
 
+const LOOKUP_FAILED = "Could not reach the user's computer just now. Try again shortly.";
+const SCREEN_ONLY =
+  "That computer allows screen control only. Use the screen tools, or pass another computer from the online list.";
+const NO_SCREEN_CONTROL =
+  "That computer has no screen control. Use user_computer_list and pass a Mac or Windows computer.";
+
 /**
- * Whose own computer this run may reach: the person whose message started it, when they own the
- * bot. Routines, webhooks, channels, other bots and other people's messages reach no one's.
+ * Whose own computer this run may reach: the bot owner's, when their own message started it or it
+ * is one of their routines they let use it (see routineRunUsesOwnerComputer). Other routines,
+ * webhooks, channels, other bots and other people's messages reach no one's.
  */
 export function userComputerOwner(input: {
   trigger: string;
@@ -74,10 +90,14 @@ export function userComputerOwner(input: {
   messagingChannelRun: boolean;
   runUserId: string;
   botUserId: string;
+  ownerComputerRoutine: boolean;
 }): string | undefined {
-  if (input.trigger !== "user" && input.trigger !== "follow_up") return undefined;
-  if (input.sourceRole !== "user" || input.messagingChannelRun) return undefined;
-  return input.runUserId === input.botUserId ? input.runUserId : undefined;
+  if (input.messagingChannelRun || input.runUserId !== input.botUserId) return undefined;
+  const allowed =
+    input.trigger === "routine"
+      ? input.ownerComputerRoutine
+      : (input.trigger === "user" || input.trigger === "follow_up") && input.sourceRole === "user";
+  return allowed ? input.runUserId : undefined;
 }
 
 export type UserComputerGateInput = {
@@ -93,9 +113,10 @@ export type UserComputerGateInput = {
 /**
  * Whether a user-computer tool runs, asks, is judged, or is refused. Precedence:
  * 1. a space rule that blocks the tool
- * 2. `/pc` row for this computer, then `*`
- * 3. `RAKAZO_USER_COMPUTER_APPROVAL` never/always
- * 4. the space's planActionGate path (auto → judge when a checker is up; ask → card)
+ * 2. a routine that has read outside content asks again, whatever else says allow
+ * 3. `/pc` row for this computer, then `*`
+ * 4. `RAKAZO_USER_COMPUTER_APPROVAL` never/always
+ * 5. the space's planActionGate path (auto → judge when a checker is up; ask → card)
  *
  * Space `never` must already be remapped to `auto` by the caller: silent shell on a real desktop
  * is not an unattended-sandbox setting. Screen tools still honor a prior app approval when the
@@ -107,6 +128,9 @@ export async function userComputerGate(
 ): Promise<"deny" | "allow" | "ask" | "judge"> {
   const { blocked, name, args, resolved, mode, checkerConfigured } = input;
   if (blocked) return "deny";
+  // A routine runs unattended: once it has read outside content, every call asks again whatever
+  // a policy row, the deployment or the mode would otherwise allow.
+  if (ctx.run.trigger === "routine" && (await isRunTaintedBeyondOwnComputer(ctx))) return "ask";
   // An explicit row for this bot and computer beats everything else: it is what /PC wrote, and
   // the only place a person widens or refuses one combination without changing the rest.
   const policy = await userComputerPolicyFor(ctx, args);
@@ -270,15 +294,30 @@ async function lastValue<T>(values: AsyncIterable<T>): Promise<T> {
   return result.value;
 }
 
-/** A connected computer to run on, or the online list behind an unknown `computer` argument. */
+/**
+ * A connected computer to run on, the online list behind an unknown `computer` argument, or a
+ * lookup that failed (which is not a disconnected computer).
+ */
 type ConnectedUserComputer =
-  | { owner: string; devices: UserDeviceGateway; deviceId: string; alias: string }
-  | { unknown: { online: UserDeviceChoice[]; ref: string } };
+  | {
+      owner: string;
+      devices: UserDeviceGateway;
+      device: UserDeviceChoice;
+      deviceId: string;
+      alias: string;
+    }
+  | { unknown: { online: UserDeviceChoice[]; ref: string } }
+  | { error: string };
 
 /** The `computer` argument as a reference, when the model sent a usable one. */
 function computerArg(value: unknown): string | undefined {
   const ref = typeof value === "string" ? value.trim() : "";
   return ref ? ref.slice(0, 120) : undefined;
+}
+
+/** The one computer a gateway without the picker methods reports, with its alias. */
+function userDeviceChoice(device: UserDevice | null): UserDeviceChoice | null {
+  return device ? { ...device, alias: computerAlias(device.name, device.deviceId) } : null;
 }
 
 /**
@@ -294,13 +333,22 @@ async function connectedUserComputer(
   const devices = ctx.deps.userDevices;
   if (!owner || !devices) return undefined;
   const picker = userDevicePicker(devices);
-  const device = picker
-    ? await picker.connectedDevice(owner, ref).catch(() => null)
-    : await devices.connected(owner).catch(() => null);
+  let device: UserDeviceChoice | null;
+  try {
+    // A gateway that cannot list computers only knows the latest one, whatever was named.
+    device = picker
+      ? await picker.connectedDevice(owner, ref)
+      : userDeviceChoice(await devices.connected(owner));
+  } catch (error) {
+    // A failed lookup is not a disconnected computer: asking the user to reconnect would mislead.
+    getLogger().warn("user_computer.lookup_failed", { error });
+    return { error: LOOKUP_FAILED };
+  }
   if (device)
     return {
       owner,
       devices,
+      device,
       deviceId: device.deviceId,
       alias: computerAlias(device.name, device.deviceId),
     };
@@ -321,13 +369,136 @@ function unknownComputerError(unknown: { online: UserDeviceChoice[]; ref: string
   return `No connected computer named "${unknown.ref}". Online: ${online}, or omit computer to use the default.`;
 }
 
+/** Why the computer a call reaches cannot run that tool: offered while any paired one can. */
+function userComputerMismatch(
+  name: string,
+  device: { platform?: string; screenOnly?: boolean },
+): string | undefined {
+  if (USER_COMPUTER_SCREEN_TOOLS.has(name))
+    return hasScreenControl(device.platform) ? undefined : NO_SCREEN_CONTROL;
+  return device.screenOnly ? SCREEN_ONLY : undefined;
+}
+
+/**
+ * Checked before the approval card, so the user is not asked about a call that computer cannot
+ * run. Offline or unchecked is left to the call, which reports it.
+ */
+export async function userComputerCallRefusal(
+  ctx: RunContext,
+  name: string,
+  args: Record<string, unknown>,
+): Promise<string | undefined> {
+  const connected = await connectedUserComputer(ctx, computerArg(args.computer));
+  return connected && "device" in connected
+    ? userComputerMismatch(name, connected.device)
+    : undefined;
+}
+
+/**
+ * A paused turn's calls whose named computer is offline now, so restoring it waits as it would
+ * for a tool not offered. A name that matches nothing, or a failed lookup, is left to the call.
+ */
+export async function offlineUserComputerCalls(
+  devices: UserDeviceGateway,
+  owner: string,
+  calls: readonly { id: string; name: string; arguments: Record<string, unknown> }[],
+): Promise<Set<string>> {
+  const offline = new Set<string>();
+  // Screen tools are deferred, so the model reaches them through use_tool.
+  const unwrapped = calls.map((call) =>
+    call.name === USE_TOOL &&
+    call.arguments.arguments &&
+    typeof call.arguments.arguments === "object"
+      ? {
+          id: call.id,
+          name: String(call.arguments.name),
+          arguments: call.arguments.arguments as Record<string, unknown>,
+        }
+      : call,
+  );
+  if (!unwrapped.some((call) => USER_COMPUTER_TOOLS.has(call.name))) return offline;
+  const computers = await bestEffort("list the paused call's computers", devices.list(owner));
+  if (!computers?.length) return offline;
+  for (const call of unwrapped) {
+    if (!USER_COMPUTER_TOOLS.has(call.name)) continue;
+    const ref = computerArg(call.arguments.computer);
+    if (ref) {
+      const named = computers.filter(
+        (computer) =>
+          computer.deviceId === ref ||
+          computer.name === ref ||
+          computerAlias(computer.name, computer.deviceId) === ref,
+      );
+      if (named.length && !named.some((computer) => computer.connected)) offline.add(call.id);
+      continue;
+    }
+    // Without a name it waits while a paired computer could run it but none of those is connected.
+    // Otherwise it resumes, and a refusal tells the bot which computer to pass.
+    const able = computers.filter((computer) => !userComputerMismatch(call.name, computer));
+    if (able.length && !able.some((computer) => computer.connected)) offline.add(call.id);
+  }
+  return offline;
+}
+
+export async function userComputerList(ctx: RunContext, call: ToolCall) {
+  const owner = ctx.source.userComputerOwner;
+  const devices = ctx.deps.userDevices;
+  if (!owner || !devices) return call.finish({ error: USER_COMPUTER_UNAVAILABLE });
+  const picker = userDevicePicker(devices);
+  if (picker) {
+    const online = await picker.connectedAll(owner).catch(() => []);
+    // An omitted `computer` runs on the newest connection (see resolveUserDevice).
+    const defaultId = online[0]?.deviceId;
+    return call.finish({
+      computers: online
+        .sort((a, b) => a.alias.localeCompare(b.alias))
+        .map((device) => ({
+          computerId: device.deviceId,
+          alias: device.alias,
+          name: device.name,
+          platform: device.platform,
+          bound: device.deviceId === defaultId,
+        })),
+    });
+  }
+  const summaries: UserComputerSummary[] = await devices.list(owner).catch(() => []);
+  const computers = summaries
+        .filter((device) => device.connected)
+        .map((device) => ({
+          computerId: device.deviceId,
+          alias: computerAlias(device.name, device.deviceId),
+          name: device.name,
+          platform: device.platform,
+          bound: device.bound === true,
+        }));
+  return call.finish({ computers });
+}
+
+/** The connected target of a user-computer call, or the error the call finishes with. */
+async function targetUserComputer(
+  ctx: RunContext,
+  call: ToolCall,
+): Promise<
+  | { owner: string; devices: UserDeviceGateway; deviceId: string; alias: string }
+  | { error: string }
+  | undefined
+> {
+  const connected = await connectedUserComputer(ctx, computerArg(call.args.computer));
+  if (!connected) return { error: USER_COMPUTER_UNAVAILABLE };
+  if ("error" in connected) return connected;
+  if ("unknown" in connected) return { error: unknownComputerError(connected.unknown) };
+  const mismatch = userComputerMismatch(call.name, connected.device);
+  if (mismatch) return { error: mismatch };
+  const { owner, devices, deviceId, alias } = connected;
+  return { owner, devices, deviceId, alias };
+}
+
 export async function userComputerShell(ctx: RunContext, call: ToolCall) {
   const { bot, runId } = ctx;
-  const connected = await connectedUserComputer(ctx, computerArg(call.args.computer));
-  if (!connected) return call.finish({ error: USER_COMPUTER_UNAVAILABLE });
-  if ("unknown" in connected)
-    return call.finish({ error: unknownComputerError(connected.unknown) });
-  const { owner, devices, deviceId, alias } = connected;
+  const target = await targetUserComputer(ctx, call);
+  if (!target || "error" in target)
+    return call.finish({ error: target?.error ?? USER_COMPUTER_UNAVAILABLE });
+  const { owner, devices, deviceId, alias } = target;
   const { signal } = ctx.context;
   const command = String(call.args.command ?? "");
   try {
@@ -412,11 +583,10 @@ type ScreenRequest =
 /** The device gets the app name the approval card showed, never the raw argument. */
 async function userComputerScreen(ctx: RunContext, call: ToolCall, request: ScreenRequest) {
   if (!request.app) return call.finish({ error: "app must name an app on the user's computer." });
-  const connected = await connectedUserComputer(ctx, computerArg(call.args.computer));
-  if (!connected) return call.finish({ error: USER_COMPUTER_UNAVAILABLE });
-  if ("unknown" in connected)
-    return call.finish({ error: unknownComputerError(connected.unknown) });
-  const { owner, devices, deviceId, alias } = connected;
+  const target = await targetUserComputer(ctx, call);
+  if (!target || "error" in target)
+    return call.finish({ error: target?.error ?? USER_COMPUTER_UNAVAILABLE });
+  const { owner, devices, deviceId, alias } = target;
   const { signal } = ctx.context;
   try {
     const value = await lastValue(

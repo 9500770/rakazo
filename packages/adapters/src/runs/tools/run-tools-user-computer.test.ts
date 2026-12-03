@@ -9,8 +9,10 @@ import type { RunContext } from "../assembly/run-context.js";
 import type { ToolCall } from "./run-tool-gate.js";
 import type { UserComputerGateInput } from "./run-tools-user-computer.js";
 import {
+  userComputerAct,
   userComputerCwd,
   userComputerGate,
+  userComputerList,
   userComputerObserve,
   userComputerOwner,
   userComputerShell,
@@ -49,6 +51,7 @@ function setup(execute: (signal: AbortSignal) => AsyncIterable<unknown>, secrets
   const signals: AbortSignal[] = [];
   const deviceIds: (string | undefined)[] = [];
   const gateway: UserDeviceGateway = {
+    list: async () => [],
     connected: async () => ({ deviceId: "device-1", name: "Laptop", platform: "darwin" }),
     pairedSince: async () => new Date(0),
     async *request<T>(
@@ -301,15 +304,34 @@ describe("userComputerOwner", () => {
     messagingChannelRun: false,
     runUserId: "user-1",
     botUserId: "user-1",
+    ownerComputerRoutine: false,
+  };
+  const ownRoutine = {
+    ...own,
+    trigger: "routine",
+    sourceRole: undefined,
+    ownerComputerRoutine: true,
   };
 
-  it("is the bot owner when their own message started the run", () => {
+  it("is the bot owner when their own message or a routine they let use it started the run", () => {
     expect(userComputerOwner(own)).toBe("user-1");
     expect(userComputerOwner({ ...own, trigger: "follow_up" })).toBe("user-1");
+    expect(userComputerOwner(ownRoutine)).toBe("user-1");
+  });
+
+  it.each([
+    { ownerComputerRoutine: false },
+    { runUserId: "user-2" },
+    { botUserId: "user-2" },
+    { messagingChannelRun: true },
+  ])("is nobody for a routine run with %o", (change) => {
+    expect(userComputerOwner({ ...ownRoutine, ...change })).toBeUndefined();
   });
 
   it.each([
     { trigger: "routine" },
+    // Only a routine run counts, never an event run that claims the routine's permission.
+    { trigger: "webhook", ownerComputerRoutine: true },
     { trigger: "webhook" },
     { trigger: "messaging" },
     { trigger: "call_end" },
@@ -402,6 +424,40 @@ describe("userComputerShell", () => {
     expect(await userComputerShell(ctx, call({ command: "ls" }))).toEqual({
       error: "The user's computer did not finish the command: Device disconnected",
     });
+  });
+
+  it("refuses without a request while the computer is offline", async () => {
+    const { ctx, call, requests } = setup(async function* () {});
+    ctx.deps.userDevices!.connected = async () => null;
+    expect(await userComputerShell(ctx, call({ command: "ls" }))).toEqual({
+      error: expect.stringContaining("not connected"),
+    });
+    expect(requests).toEqual([]);
+  });
+
+  it("does not ask the user to reconnect when the lookup fails", async () => {
+    const { ctx, call, requests } = setup(async function* () {});
+    ctx.deps.userDevices!.connected = async () => {
+      throw new Error("database unavailable");
+    };
+    expect(await userComputerShell(ctx, call({ command: "ls" }))).toEqual({
+      error: expect.stringContaining("Could not reach"),
+    });
+    expect(requests).toEqual([]);
+  });
+
+  it("refuses commands on a computer that offers only its screen", async () => {
+    const { ctx, call, requests } = setup(async function* () {});
+    ctx.deps.userDevices!.connected = async () => ({
+      deviceId: "this-computer",
+      name: "This computer",
+      platform: "darwin",
+      screenOnly: true,
+    });
+    expect(await userComputerShell(ctx, call({ command: "ls" }))).toEqual({
+      error: expect.stringContaining("screen control only"),
+    });
+    expect(requests).toEqual([]);
   });
 
   it("passes the run's abort to the device and rethrows it", async () => {
@@ -668,5 +724,103 @@ describe("userComputerGate policy rows", () => {
         },
       ),
     ).resolves.toBe("ask");
+  });
+});
+
+describe("explicit computer targeting", () => {
+  const online = [
+    { deviceId: "device-1", name: "Laptop", platform: "darwin" },
+    { deviceId: "device-2", name: "Desk PC", platform: "linux" },
+  ];
+
+  it("pins every shell request to the selected computer", async () => {
+    const { ctx, call, deviceIds } = setupDevices(online, async function* () {
+      yield { type: "exit", code: 0 };
+    });
+    const result = (await userComputerShell(
+      ctx,
+      call({ command: "pwd", computer: "device-2" }),
+    )) as { computer: string };
+    expect(result.computer).toBe(computerAlias("Desk PC", "device-2"));
+    expect(deviceIds).toEqual(["device-2", "device-2", "device-2"]);
+  });
+
+  it.each([userComputerObserve, userComputerAct])(
+    "pins screen requests to the selected computer",
+    async (tool) => {
+      const { ctx, call, deviceIds } = setupDevices(
+        [
+          { deviceId: "device-1", name: "Laptop", platform: "darwin" },
+          { deviceId: "device-2", name: "Desk PC", platform: "darwin" },
+        ],
+        async function* () {
+          yield { app: "Notes", tree: "Window", completed: 1 };
+        },
+      );
+      await tool(ctx, call({ app: "Notes", actions: [{ kind: "wait", ms: 1 }], computer: "device-2" }));
+      expect(deviceIds).toEqual(["device-2"]);
+    },
+  );
+
+  it.each([userComputerShell, userComputerObserve, userComputerAct])(
+    "refuses unavailable targets without requests",
+    async (tool) => {
+      const { ctx, call, requests } = setupDevices([]);
+      const result = await tool(
+        ctx,
+        call({
+          command: "pwd",
+          app: "Notes",
+          actions: [{ kind: "wait", ms: 1 }],
+          computer: "missing",
+        }),
+      );
+      expect(result).toMatchObject({ error: expect.stringContaining("not connected") });
+      expect(requests).toEqual([]);
+    },
+  );
+
+  it.each(["", null, 42])(
+    "treats a blank or non-string computer (%s) as the default",
+    async (computer) => {
+      const { ctx, call, deviceIds } = setupDevices(online, async function* () {
+        yield { type: "exit", code: 0 };
+      });
+      const result = (await userComputerShell(ctx, call({ command: "pwd", computer }))) as {
+        computer: string;
+      };
+      expect(result.computer).toBe(computerAlias("Laptop", "device-1"));
+      expect(deviceIds).toEqual(["device-1", "device-1", "device-1"]);
+    },
+  );
+
+  it("lists only the owner's connected computers, with alias and binding", async () => {
+    const { ctx, call } = setup(async function* () {});
+    ctx.deps.userDevices!.list = vi.fn(async () => [
+      { deviceId: "d1", name: "Laptop", platform: "darwin", connected: true, bound: false },
+      { deviceId: "d2", name: "Desk PC", platform: "linux", connected: true, bound: true },
+      { deviceId: "d3", name: "Offline PC", platform: "darwin", connected: false },
+    ]);
+    expect(await userComputerList(ctx, call({}))).toEqual({
+      computers: [
+        {
+          computerId: "d1",
+          alias: computerAlias("Laptop", "d1"),
+          name: "Laptop",
+          platform: "darwin",
+          bound: false,
+        },
+        {
+          computerId: "d2",
+          alias: computerAlias("Desk PC", "d2"),
+          name: "Desk PC",
+          platform: "linux",
+          bound: true,
+        },
+      ],
+    });
+    expect(ctx.deps.userDevices!.list).toHaveBeenCalledWith("user-1");
+    ctx.source.userComputerOwner = undefined;
+    expect(await userComputerList(ctx, call({}))).toHaveProperty("error");
   });
 });

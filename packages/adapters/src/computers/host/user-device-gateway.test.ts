@@ -9,6 +9,7 @@ import type { PrismaClient } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
+import { routeSourceAddress } from "../../devices/transport/desktop-forwarding.js";
 import type { HostComputerRequest } from "./host-computer-protocol.js";
 import type { UserDeviceSocket } from "./user-device-gateway.js";
 import {
@@ -31,6 +32,7 @@ interface DeviceRow {
   name: string;
   platform: string;
   tokenHash: string;
+  kind?: string;
   createdAt?: Date;
   revokedAt: Date | null;
   lastSeenAt: Date | null;
@@ -51,8 +53,17 @@ function fakePrisma() {
     typeof where.id === "string" ? [where.id] : (where.id?.in ?? [...devices.keys()]);
   const prisma = {
     userDevice: {
-      findUnique: async ({ where }: { where: { tokenHash: string } }) =>
-        [...devices.values()].find((row) => row.tokenHash === where.tokenHash) ?? null,
+      findUnique: async ({
+        where,
+      }: {
+        where: { tokenHash?: string; id?: string; kind?: string };
+      }) =>
+        [...devices.values()].find(
+          (row) =>
+            (where.id === undefined || row.id === where.id) &&
+            (where.tokenHash === undefined || row.tokenHash === where.tokenHash) &&
+            (where.kind === undefined || (row.kind ?? "computer") === where.kind),
+        ) ?? null,
       update: async ({ where, data }: { where: { id: string }; data: Partial<DeviceRow> }) =>
         Object.assign(devices.get(where.id)!, data),
       updateMany: async ({ where, data }: { where: { id: { in: string[] } }; data: object }) => {
@@ -61,24 +72,73 @@ function fakePrisma() {
       },
       findMany: async ({
         where,
+        select,
+        orderBy,
       }: {
-        where: { id?: { in: string[] } | string; userId?: string; revokedAt?: Date | null };
+        where: {
+          id?: { in: string[] } | string;
+          userId?: string;
+          kind?: string;
+          revokedAt?: Date | null;
+        };
+        select?: { connections?: { where: { heartbeatAt: { gt: Date } } } };
+        orderBy?: { createdAt: "asc" | "desc" };
       }) => {
-        if (typeof where.userId === "string") {
-          return [...devices.values()]
-            .filter(
-              (row) =>
-                row.userId === where.userId &&
-                (where.revokedAt === null ? row.revokedAt === null : true),
-            )
-            .sort((a, b) => (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0));
+        if (where.userId !== undefined) {
+          const matches = [...devices.values()].filter(
+            (row) =>
+              row.userId === where.userId &&
+              (where.revokedAt === null || where.revokedAt === undefined
+                ? row.revokedAt === null
+                : true) &&
+              (where.kind === undefined || (row.kind ?? "computer") === where.kind),
+          );
+          if (orderBy) {
+            const direction = orderBy.createdAt === "asc" ? 1 : -1;
+            matches.sort(
+              (a, b) => direction * ((a.createdAt?.getTime() ?? 0) - (b.createdAt?.getTime() ?? 0)),
+            );
+          } else {
+            matches.sort((a, b) => (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0));
+          }
+          return matches.map((row) =>
+            select?.connections
+              ? {
+                  ...row,
+                  connections: [...connections.values()].filter(
+                    (connection) =>
+                      connection.deviceId === row.id &&
+                      connection.heartbeatAt > select.connections!.where.heartbeatAt.gt,
+                  ),
+                }
+              : row,
+          );
         }
         return ids(where)
           .map((id) => devices.get(id))
           .filter((row) => row?.revokedAt);
       },
-      findFirst: async ({ where }: { where: { userId: string; revokedAt: null } }) =>
-        [...devices.values()].find((row) => row.userId === where.userId && !row.revokedAt) ?? null,
+      findFirst: async ({
+        where,
+        orderBy,
+      }: {
+        where: { userId: string; revokedAt: null; kind?: string };
+        orderBy?: { createdAt: "asc" | "desc" };
+      }) => {
+        const matches = [...devices.values()].filter(
+          (row) =>
+            row.userId === where.userId &&
+            !row.revokedAt &&
+            (where.kind === undefined || (row.kind ?? "computer") === where.kind),
+        );
+        if (orderBy) {
+          const direction = orderBy.createdAt === "asc" ? 1 : -1;
+          matches.sort(
+            (a, b) => direction * ((a.createdAt?.getTime() ?? 0) - (b.createdAt?.getTime() ?? 0)),
+          );
+        }
+        return matches[0] ?? null;
+      },
     },
     userDeviceConnection: {
       upsert: async ({ where, create }: { where: { deviceId: string }; create: ConnectionRow }) =>
@@ -119,19 +179,30 @@ function fakePrisma() {
       findFirst: async ({
         where,
       }: {
-        where: { heartbeatAt: { gt: Date }; device: { userId: string } };
+        where: {
+          deviceId?: string;
+          heartbeatAt: { gt: Date };
+          device: { userId: string; kind: string };
+        };
       }) => {
         const row = [...connections.values()]
           .filter((connection) => {
             const device = devices.get(connection.deviceId);
             return (
               device &&
+              (where.deviceId === undefined || connection.deviceId === where.deviceId) &&
               device.userId === where.device.userId &&
+              (device.kind ?? "computer") === where.device.kind &&
               !device.revokedAt &&
               connection.heartbeatAt > where.heartbeatAt.gt
             );
           })
-          .sort((a, b) => b.connectedAt.getTime() - a.connectedAt.getTime())[0];
+          .sort((a, b) => {
+            const left = devices.get(a.deviceId)!;
+            const right = devices.get(b.deviceId)!;
+            const byPairing = (left.createdAt?.getTime() ?? 0) - (right.createdAt?.getTime() ?? 0);
+            return byPairing || a.deviceId.localeCompare(b.deviceId);
+          })[0];
         if (!row) return null;
         const device = devices.get(row.deviceId)!;
         return { ...row, device: { name: device.name, platform: device.platform } };
@@ -249,14 +320,68 @@ describe("device tokens", () => {
     expect(validUserDeviceForwardSecret(secret, secret)).toBe(false);
   });
 
-  it("advertises a bound host as is and a wildcard host by its network address", () => {
-    expect(userDeviceInternalAddress("127.0.0.1", 3100)).toBe("http://127.0.0.1:3100");
-    expect(userDeviceInternalAddress("::1", 3100)).toBe("http://[::1]:3100");
-    expect(userDeviceInternalAddress("0.0.0.0", 3100)).toMatch(/^http:\/\/.+:3100$/);
+  it("advertises a bound host as is and a wildcard host by its network address", async () => {
+    const databaseUrl = "postgres://rakazo@127.0.0.1:5432/rakazo";
+    await expect(
+      userDeviceInternalAddress({ apiHost: "127.0.0.1", port: 3100, databaseUrl }),
+    ).resolves.toBe("http://127.0.0.1:3100");
+    await expect(
+      userDeviceInternalAddress({ apiHost: "::1", port: 3100, databaseUrl }),
+    ).resolves.toBe("http://[::1]:3100");
+    await expect(
+      userDeviceInternalAddress({ apiHost: "0.0.0.0", port: 3100, databaseUrl }),
+    ).resolves.toMatch(/^http:\/\/.+:3100$/);
+  });
+
+  it("advertises a wildcard host on the network it reaches the database through", async () => {
+    const nic = (address: string) => ({
+      address,
+      netmask: "255.255.0.0",
+      family: "IPv4" as const,
+      mac: "02:42:ac:00:00:01",
+      internal: false,
+      cidr: `${address}/16`,
+    });
+    const address = await userDeviceInternalAddress(
+      { apiHost: "0.0.0.0", port: 3100, databaseUrl: "postgres://rakazo@postgres:5432/rakazo" },
+      {
+        interfaces: () => ({ eth0: [nic("172.20.0.2")], eth1: [nic("172.18.0.3")] }),
+        sourceAddress: async (host) => (host === "postgres" ? "172.18.0.3" : undefined),
+      },
+    );
+    expect(address).toBe("http://172.18.0.3:3100");
+  });
+
+  it("finds the local address routed to a host", async () => {
+    await expect(routeSourceAddress("127.0.0.1")).resolves.toBe("127.0.0.1");
   });
 });
 
 describe("user device gateway in the holding process", () => {
+  it("returns the earliest pairedSince date when the newer computer was inserted first", async () => {
+    const { devices, deviceRows } = setup();
+    const userId = "pair-order-user";
+    const earlier = new Date("2026-01-01T00:00:00.000Z");
+    const later = new Date("2026-01-02T00:00:00.000Z");
+    for (const [name, createdAt] of [
+      ["Later", later],
+      ["Earlier", earlier],
+    ] as const) {
+      deviceRows.set(name, {
+        id: name,
+        userId,
+        name,
+        platform: "linux",
+        kind: "computer",
+        tokenHash: hashUserDeviceToken(createUserDeviceToken()),
+        revokedAt: null,
+        lastSeenAt: null,
+        createdAt,
+      });
+    }
+    await expect(devices.pairedSince(userId)).resolves.toEqual(earlier);
+  });
+
   it("streams values, skipping heartbeats, until done", async () => {
     const { hub, devices, connections } = setup();
     const socket = new FakeSocket();
@@ -278,6 +403,92 @@ describe("user device gateway in the holding process", () => {
     await expect(result).resolves.toEqual([{ platform: "darwin" }]);
     expect(socket.sent.some((message) => message.type === "cancel")).toBe(false);
   });
+
+  it("routes explicit ids without changing the default computer", async () => {
+    const { hub, devices, deviceRows } = setup();
+    const first = new FakeSocket();
+    const second = new FakeSocket();
+    const next = { ...device, id: "device-2", name: "Desk PC" };
+    deviceRows.set(next.id, { ...deviceRows.get(device.id)!, ...next, createdAt: new Date(1) });
+    await hub.attach(device, first);
+    await hub.attach(next, second);
+    expect((await devices.connected("user-1"))?.deviceId).toBe(device.id);
+    expect(await devices.list("user-1")).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ deviceId: device.id, connected: true, bound: true }),
+        expect.objectContaining({ deviceId: next.id, connected: true, bound: false }),
+      ]),
+    );
+    for (const [computerId, socket] of [
+      [next.id, second],
+      [undefined, first],
+    ] as const) {
+      const result = collect(
+        devices.request("user-1", environment, AbortSignal.timeout(5000), computerId),
+      );
+      const { id } = await socket.nextRequest();
+      socket.reply(id, { value: "ok" });
+      socket.reply(id, { done: true });
+      expect(await result).toEqual(["ok"]);
+    }
+  });
+
+  it("keeps the default computer when either computer reconnects", async () => {
+    const { hub, devices, deviceRows, connections } = setup();
+    const next = { ...device, id: "device-2", name: "Desk PC" };
+    deviceRows.set(next.id, { ...deviceRows.get(device.id)!, ...next, createdAt: new Date(1) });
+    await hub.attach(device, new FakeSocket());
+    await hub.attach(next, new FakeSocket());
+    const bound = async () => (await devices.list("user-1")).find((row) => row.bound)?.deviceId;
+
+    for (const [step, reconnecting] of [next, device, next].entries()) {
+      await hub.attach(reconnecting, new FakeSocket());
+      connections.get(reconnecting.id)!.connectedAt = new Date(Date.now() + (step + 1) * 1000);
+      expect((await devices.connected("user-1"))?.deviceId).toBe(device.id);
+      expect(await bound()).toBe(device.id);
+    }
+  });
+
+  it("falls back to the next computer while the default is offline and returns to it", async () => {
+    const { hub, devices, deviceRows, connections } = setup();
+    const next = { ...device, id: "device-2", name: "Desk PC" };
+    deviceRows.set(next.id, { ...deviceRows.get(device.id)!, ...next, createdAt: new Date(1) });
+    await hub.attach(device, new FakeSocket());
+    await hub.attach(next, new FakeSocket());
+
+    connections.get(device.id)!.heartbeatAt = new Date(Date.now() - 10 * 60_000);
+    expect((await devices.connected("user-1"))?.deviceId).toBe(next.id);
+    expect((await devices.list("user-1")).find((row) => row.bound)?.deviceId).toBe(next.id);
+
+    await hub.attach(device, new FakeSocket());
+    expect((await devices.connected("user-1"))?.deviceId).toBe(device.id);
+    expect((await devices.list("user-1")).find((row) => row.bound)?.deviceId).toBe(device.id);
+  });
+
+  it.each(["unknown", "foreign", "disabled", "disconnected"])(
+    "refuses a %s id with another computer connected",
+    async (kind) => {
+      const { hub, devices, deviceRows, connections } = setup();
+      const socket = new FakeSocket();
+      await hub.attach(device, socket);
+      const target = "device-2";
+      if (kind !== "unknown") {
+        deviceRows.set(target, {
+          ...deviceRows.get(device.id)!,
+          id: target,
+          userId: kind === "foreign" ? "user-2" : "user-1",
+          revokedAt: kind === "disabled" ? new Date() : null,
+        });
+        if (kind !== "disconnected")
+          connections.set(target, { ...connections.get(device.id)!, deviceId: target });
+      }
+      expect(await devices.connected("user-1", target)).toBeNull();
+      await expect(
+        collect(devices.request("user-1", environment, AbortSignal.timeout(5000), target)),
+      ).rejects.toThrow(USER_DEVICE_OFFLINE_MESSAGE);
+      expect(socket.sent).toHaveLength(0);
+    },
+  );
 
   it("raises the device's error", async () => {
     const { hub, devices } = setup();
@@ -528,7 +739,7 @@ describe("user device gateway from another process", () => {
     await vi.waitFor(() => expect(socket.sent).toContainEqual({ type: "cancel", id }));
   });
 
-  it("is offline when the holding process is unreachable or no longer holds the socket", async () => {
+  it("reports a forwarding failure when the holding process is unreachable", async () => {
     const { hub, prisma } = setup();
     await hub.attach(device, new FakeSocket());
     const unreachable = new UserDevices({
@@ -540,16 +751,21 @@ describe("user device gateway from another process", () => {
     });
     const signal = new AbortController().signal;
     await expect(collect(unreachable.request("user-1", environment, signal))).rejects.toThrow(
-      USER_DEVICE_OFFLINE_MESSAGE,
+      "Rakazo could not reach your computer. Check the result before retrying.",
     );
+  });
+
+  it("is offline when the holding process no longer holds the socket", async () => {
+    const { hub, prisma } = setup();
+    await hub.attach(device, new FakeSocket());
     const moved = new UserDevices({
       prisma,
       forwardSecret: secret,
       fetch: (async () => new Response(null, { status: 409 })) as typeof fetch,
     });
-    await expect(collect(moved.request("user-1", environment, signal))).rejects.toThrow(
-      USER_DEVICE_OFFLINE_MESSAGE,
-    );
+    await expect(
+      collect(moved.request("user-1", environment, new AbortController().signal)),
+    ).rejects.toThrow(USER_DEVICE_OFFLINE_MESSAGE);
   });
 
   it("refuses a forwarded request for a connection this process does not hold", async () => {

@@ -1,5 +1,5 @@
 import type { MessageBlock } from "@rakazo/contracts";
-import { isToolActivityBlock } from "@rakazo/core";
+import { isToolActivityBlock, sliceWellFormed } from "@rakazo/core";
 
 /**
  * Keep mid-turn progress beats short; prefer a few high-signal updates. Mid-turn
@@ -18,7 +18,7 @@ export function narrationStatusLine(text: string): string {
   const line = text.replace(/\s+/g, " ").trim();
   return line.length <= NARRATION_STATUS_MAX_LENGTH
     ? line
-    : `${line.slice(0, NARRATION_STATUS_MAX_LENGTH).trimEnd()}…`;
+    : `${sliceWellFormed(line, NARRATION_STATUS_MAX_LENGTH).trimEnd()}…`;
 }
 
 /** A mid-task message from the run's person restarts the interim budget at most this often. */
@@ -49,7 +49,7 @@ export const SILENT_WORK_REMINDERS_MAX_PER_RUN = 2;
  */
 export function midTurnProgressBudgetAllows(publishedCount: number, turnAgeMs: number): boolean {
   return (
-    !midTurnProgressBudgetUsed(publishedCount) && turnAgeMs >= MID_TURN_PROGRESS_MIN_TURN_AGE_MS
+    publishedCount < MID_TURN_PROGRESS_MAX_PER_RUN && turnAgeMs >= MID_TURN_PROGRESS_MIN_TURN_AGE_MS
   );
 }
 
@@ -58,14 +58,14 @@ export function midTurnProgressBudgetUsed(publishedCount: number): boolean {
   return publishedCount >= MID_TURN_PROGRESS_MAX_PER_RUN;
 }
 
-/** Tool note when a later interim is refused because the 60s wait has not elapsed. */
+/** Tool note when a later interim is only shown as the working line because the wait has not elapsed. */
 export function midTurnProgressTooSoonNote(): string {
-  return `This update was not posted. Save it for a later milestone or the final reply. A later update can be posted once the turn has run ${MID_TURN_PROGRESS_MIN_TURN_AGE_MS / 1000} seconds.`;
+  return `This update is shown as the working line only, not posted as a chat message. Save it for a later milestone or the final reply. A later update can be posted once the turn has run ${MID_TURN_PROGRESS_MIN_TURN_AGE_MS / 1000} seconds.`;
 }
 
-/** Tool note when the per-run interim cap is already used. */
+/** Tool note when the per-run interim cap is already used and only the working line moves. */
 export const MID_TURN_PROGRESS_BUDGET_USED_NOTE =
-  "This update was not posted. The chat already has enough interim messages for this run. Put remaining points in the final reply.";
+  "This update is shown as the working line only, not posted as a chat message. The chat already has enough interim messages for this run. Put remaining points in the final reply.";
 
 /**
  * The message_user cap: `RAKAZO_MESSAGE_USER_MAX_CHARS` when it is a positive integer,
@@ -85,7 +85,7 @@ export function clampUserProgressMessage(
   const trimmed = text.trim();
   if (!trimmed) return "";
   if (trimmed.length <= maxLength) return trimmed;
-  return `${trimmed.slice(0, maxLength - 1).trimEnd()}…`;
+  return `${sliceWellFormed(trimmed, maxLength - 1).trimEnd()}…`;
 }
 
 /**

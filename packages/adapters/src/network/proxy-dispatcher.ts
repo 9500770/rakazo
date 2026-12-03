@@ -20,6 +20,30 @@ type TunnelRequest = { protocol: string; hostname: string };
 const tunnelRequest = new AsyncLocalStorage<TunnelRequest>();
 
 /**
+ * How long a connect to a host with several addresses gives each one before moving on. Node's
+ * default of 250 ms abandons every address that is slower, so on a link whose first packets after
+ * idle are slow the whole connect fails in well under a second, long before its own timeout.
+ */
+const ADDRESS_ATTEMPT_TIMEOUT_MS = 2_000;
+
+export function captureProxySettings() {
+  const { env } = process;
+  return {
+    httpProxy: env.http_proxy ?? env.HTTP_PROXY ?? "",
+    httpsProxy: env.https_proxy ?? env.HTTPS_PROXY ?? "",
+    noProxy: env.no_proxy ?? env.NO_PROXY ?? "",
+    connectByHostname: env.RAKAZO_PROXY_CONNECT_BY_HOSTNAME_HOSTS ?? "",
+  };
+}
+
+type PooledProxyOptions = {
+  proxy: ReturnType<typeof captureProxySettings>;
+  tls: { rejectUnauthorized: boolean; ca?: string[] };
+  servername?: string;
+  keepAlive: Pick<Agent.Options, "keepAliveTimeout" | "keepAliveMaxTimeout">;
+};
+
+/**
  * Honors HTTP(S)_PROXY / NO_PROXY. Direct routes connect through the checked lookup; proxied
  * requests are tunneled with CONNECT to the checked IP, so the proxy never resolves the hostname
  * itself and DNS rebinding cannot reach past it.
@@ -34,24 +58,38 @@ export function createCheckedProxyDispatcher(
   validate: (addresses: ResolvedAddress[], hostname: string) => void,
   connectTimeout?: number,
   responseTimeouts?: Pick<Agent.Options, "headersTimeout" | "bodyTimeout">,
+  pooled?: PooledProxyOptions,
 ): Dispatcher {
-  const { env } = process;
-  const proxies = [env.http_proxy ?? env.HTTP_PROXY, env.https_proxy ?? env.HTTPS_PROXY];
-  for (const proxy of proxies) {
+  const {
+    httpProxy,
+    httpsProxy,
+    noProxy,
+    connectByHostname: patterns,
+  } = pooled?.proxy ?? captureProxySettings();
+  for (const proxy of [httpProxy, httpsProxy]) {
     if (proxy && !/^https?:\/\//i.test(proxy)) throw new Error("Only HTTP proxies are supported");
   }
   // Parsed before the direct-route return so a bad list is refused however the proxy is set.
-  const connectByHostname = parseProxyConnectHostPatterns(
-    env.RAKAZO_PROXY_CONNECT_BY_HOSTNAME_HOSTS,
-  );
+  const connectByHostname = parseProxyConnectHostPatterns(patterns);
   const connect = {
     ...(connectTimeout === undefined ? {} : { timeout: connectTimeout }),
+    ...pooled?.tls,
+    autoSelectFamilyAttemptTimeout: ADDRESS_ATTEMPT_TIMEOUT_MS,
     lookup: createAddressCheckedLookup(resolve, validate),
   };
-  if (!proxies.some(Boolean)) return new Agent({ ...responseTimeouts, connect });
+  const agentOptions = { ...responseTimeouts, ...pooled?.keepAlive, connect };
+  if (!httpProxy && !httpsProxy) return new Agent(agentOptions);
   const dispatcher = new EnvHttpProxyAgent({
-    ...responseTimeouts,
-    connect,
+    ...agentOptions,
+    ...(pooled
+      ? {
+          httpProxy,
+          httpsProxy,
+          noProxy,
+          proxyTls: pooled.tls,
+          requestTls: { ...pooled.tls, servername: pooled.servername },
+        }
+      : {}),
     ...(connectTimeout === undefined ? {} : { connectTimeout }),
     proxyTunnel: true,
     clientFactory: (origin, options) => {
@@ -67,6 +105,7 @@ export function createCheckedProxyDispatcher(
             resolve,
             validate,
             connectByHostname,
+            pooled?.tls.rejectUnauthorized,
           );
           return connect({
             ...options,
@@ -108,6 +147,7 @@ async function tunnelAuthority(
   resolve: ResolveHostname,
   validate: (addresses: ResolvedAddress[], hostname: string) => void,
   connectByHostname: readonly ProxyConnectHostPattern[],
+  rejectUnauthorized?: boolean,
 ): Promise<string> {
   const separator = authority.lastIndexOf(":");
   const hostname = authority.slice(0, separator).replace(/^\[|\]$/g, "");
@@ -118,7 +158,9 @@ async function tunnelAuthority(
   } catch (error) {
     throw egressRefused(hostname, error);
   }
-  if (connectsByHostname(request, hostname, connectByHostname)) return authority;
+  if (connectsByHostname(request, hostname, connectByHostname, rejectUnauthorized)) {
+    return authority;
+  }
   const address = addresses[0]?.address ?? "";
   const host = ipVersion(address) === 6 ? `[${address}]` : address;
   return `${host}${authority.slice(separator)}`;
@@ -134,9 +176,10 @@ function connectsByHostname(
   request: TunnelRequest | undefined,
   hostname: string,
   patterns: readonly ProxyConnectHostPattern[],
+  rejectUnauthorized = process.env.NODE_TLS_REJECT_UNAUTHORIZED !== "0",
 ): boolean {
   if (!request || patterns.length === 0) return false;
-  if (process.env.NODE_TLS_REJECT_UNAUTHORIZED === "0") return false;
+  if (!rejectUnauthorized) return false;
   if (request.protocol !== "https:") return false;
   if (normalizeHost(request.hostname) !== normalizeHost(hostname)) return false;
   return hostMatchesProxyConnectPatterns(request.hostname, patterns);
