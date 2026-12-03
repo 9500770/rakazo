@@ -44,10 +44,22 @@ const UsageTotalsSchema = z.object({
   uncountedTokenCalls: z.number().int().nonnegative().optional(),
   uncountedCostCalls: z.number().int().nonnegative().optional(),
 });
+
+/**
+ * A group's totals always carry the counted figures; the `uncounted*Calls` hints stay optional so a
+ * group that never reported them (media operations, or clients that ignore the hints) still validates.
+ */
+const GroupedTotalsSchema = UsageTotalsSchema.required({
+  inputTokens: true,
+  outputTokens: true,
+  totalTokens: true,
+  costUsd: true,
+  modelCalls: true,
+});
 export const UsageSummarySchema = UsageTotalsSchema.extend({
   runs: z.number(),
   models: z
-    .array(UsageTotalsSchema.required().extend({ provider: z.string(), model: z.string() }))
+    .array(GroupedTotalsSchema.extend({ provider: z.string(), model: z.string() }))
     .optional(),
 });
 export type UsageSummary = z.infer<typeof UsageSummarySchema>;
@@ -66,7 +78,7 @@ export const UsageBreakdownInputSchema = z.object({
 });
 export type UsageBreakdownInput = z.infer<typeof UsageBreakdownInputSchema>;
 
-export const UsageBreakdownModelSchema = UsageTotalsSchema.required().extend({
+export const UsageBreakdownModelSchema = GroupedTotalsSchema.extend({
   provider: z.string(),
   model: z.string(),
   /** Input read from the provider's cache, which `inputTokens` leaves out; null when any call lacks the figure. */
@@ -74,7 +86,7 @@ export const UsageBreakdownModelSchema = UsageTotalsSchema.required().extend({
 });
 export type UsageBreakdownModel = z.infer<typeof UsageBreakdownModelSchema>;
 
-export const UsageBreakdownPointSchema = UsageTotalsSchema.required().extend({
+export const UsageBreakdownPointSchema = GroupedTotalsSchema.extend({
   /** The bucket's first day in the member's timezone, YYYY-MM-DD. */
   date: z.string(),
 });
@@ -94,7 +106,7 @@ export const UsageBreakdownBotSchema = z.object({
 });
 export type UsageBreakdownBot = z.infer<typeof UsageBreakdownBotSchema>;
 
-export const UsageBreakdownRoutineSchema = UsageTotalsSchema.required().extend({
+export const UsageBreakdownRoutineSchema = GroupedTotalsSchema.extend({
   /**
    * Null for everything no routine started: chats, messages from other bots, background work,
    * and the runs of a routine that was since deleted.
@@ -113,7 +125,7 @@ export const UsageBreakdownSchema = z.object({
   bots: z.array(UsageBreakdownBotSchema),
   /** Every model used in the range, for the model selector. */
   modelOptions: z.array(z.object({ provider: z.string(), model: z.string() })),
-  totals: UsageTotalsSchema.required().extend({
+  totals: GroupedTotalsSchema.extend({
     runs: z.number(),
     /** The token total adds up only the calls that reported a count; some did not. */
     tokensPartial: z.boolean().optional(),
