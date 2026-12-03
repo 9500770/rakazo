@@ -43,6 +43,9 @@ const UsageTotalsSchema = z.object({
   modelCalls: z.number().optional(),
   uncountedTokenCalls: z.number().int().nonnegative().optional(),
   uncountedCostCalls: z.number().int().nonnegative().optional(),
+  /** The figure adds up only the calls that reported it, so it is a floor rather than a total. */
+  tokensPartial: z.boolean().optional(),
+  costPartial: z.boolean().optional(),
 });
 
 /**

@@ -80,8 +80,10 @@ export function UsageSettingsPanel({ panelRef }: { panelRef?: RefObject<HTMLDivE
   const count = new Intl.NumberFormat(i18n.locale);
   const usd = new Intl.NumberFormat(i18n.locale, { style: "currency", currency: "USD" });
   const number = (value: number | null | undefined) => (value == null ? "—" : count.format(value));
-  const cost = (value: number | null | undefined) =>
-    value == null ? "—" : value > 0 && value < 0.01 ? `<${usd.format(0.01)}` : usd.format(value);
+  const cost = (value: number | null | undefined, partial?: boolean) =>
+    value == null
+      ? "—"
+      : `${value > 0 && value < 0.01 ? `<${usd.format(0.01)}` : usd.format(value)}${partial ? "+" : ""}`;
 
   const ranges: { id: UsageDateRange; label: string }[] = [
     { id: "today", label: t`Today` },
@@ -217,7 +219,7 @@ export function UsageSettingsPanel({ panelRef }: { panelRef?: RefObject<HTMLDivE
             label: t`Tokens`,
             value: `${number(totals?.totalTokens)}${totals?.tokensPartial ? "+" : ""}`,
           },
-          { label: t`Cost`, value: cost(totals?.costUsd) },
+          { label: t`Cost`, value: cost(totals?.costUsd, totals?.costPartial) },
         ].map((stat) => (
           <div key={stat.label} className="rounded-xl border border-border px-4 py-3">
             <dt className="text-body-sm text-muted-foreground">{stat.label}</dt>
@@ -323,15 +325,17 @@ export function UsageSettingsPanel({ panelRef }: { panelRef?: RefObject<HTMLDivE
                       {number(row.modelCalls)}
                     </TableCell>
                     <TableCell className="text-right tabular-nums">
-                      {number(row.inputTokens)}
+                      {number(row.inputTokens, row.tokensPartial)}
                     </TableCell>
                     <TableCell className="text-right tabular-nums">
-                      {number(row.cachedTokens)}
+                      {number(row.cachedTokens, row.tokensPartial)}
                     </TableCell>
                     <TableCell className="text-right tabular-nums">
-                      {number(row.outputTokens)}
+                      {number(row.outputTokens, row.tokensPartial)}
                     </TableCell>
-                    <TableCell className="text-right tabular-nums">{cost(row.costUsd)}</TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {cost(row.costUsd, row.costPartial)}
+                    </TableCell>
                   </TableRow>
                 );
               })}

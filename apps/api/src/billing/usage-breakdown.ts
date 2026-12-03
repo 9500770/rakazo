@@ -221,10 +221,16 @@ async function breakdown(
     }
     // A few calls without a count (an interrupted one) must not blank the whole total.
     const tokensPartial = !raw.totalComplete && raw.totalTokens !== null;
+    const costPartial = !raw.costComplete && raw.costUsd !== null;
     return {
       runs: raw.runs,
-      ...totalsOf({ ...raw, totalComplete: raw.totalComplete || tokensPartial }),
+      ...totalsOf({
+        ...raw,
+        totalComplete: raw.totalComplete || tokensPartial,
+        costComplete: raw.costComplete || costPartial,
+      }),
       tokensPartial,
+      costPartial,
     };
   })();
 
@@ -263,12 +269,28 @@ async function breakdown(
     range: input.range,
     totals,
     modelOptions: row.modelOptions,
-    models: row.models.map((model) => ({
-      provider: model.provider,
-      model: model.model,
-      ...totalsOf(model),
-      cachedTokens: complete(model.cachedTokens, model.cachedComplete),
-    })),
+    models: row.models.map((model) => {
+      // One call that reported nothing (an interrupted one, or a provider that sent no usage)
+      // must not blank a model's whole row: the sum of the rest stands, flagged as a floor.
+      const tokensPartial =
+        !(model.inputComplete && model.outputComplete && model.totalComplete) &&
+        (model.inputTokens !== null || model.outputTokens !== null || model.totalTokens !== null);
+      const costPartial = !model.costComplete && model.costUsd !== null;
+      return {
+        provider: model.provider,
+        model: model.model,
+        ...totalsOf({
+          ...model,
+          inputComplete: true,
+          outputComplete: true,
+          totalComplete: true,
+          costComplete: true,
+        }),
+        ...(tokensPartial ? { tokensPartial } : {}),
+        ...(costPartial ? { costPartial } : {}),
+        cachedTokens: complete(model.cachedTokens, model.cachedComplete),
+      };
+    }),
     routines: row.routines.map((routine) => ({
       id: routine.routineId,
       name: routine.name,
