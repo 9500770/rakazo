@@ -33,17 +33,37 @@ export function runModelBackups(
   organizationPrimary = false,
 ) {
   let backupChoices: Promise<ModelRoleChoice[]> | undefined;
+  let runtimeChoices: Promise<ModelRoleChoice[]> | undefined;
+  let roleChoices:
+    | Promise<{ primary: ModelRoleChoice | null; backups: ModelRoleChoice[] }>
+    | undefined;
   // A shared model selection uses organization funding for the entire run.
+  const loadRole = () =>
+    (roleChoices ??=
+      scripted || organizationPrimary
+        ? Promise.resolve({ primary: null, backups: [] as ModelRoleChoice[] })
+        : effectiveModelRole(deps.prisma, run, "main", defaults).catch((error: unknown) => {
+            getLogger().warn("Backup models could not be loaded", { runId: run.id, error });
+            return { primary: null, backups: [] as ModelRoleChoice[] };
+          }));
   const load = () =>
     (backupChoices ??=
-      scripted || organizationPrimary
-        ? Promise.resolve([])
-        : effectiveModelRole(deps.prisma, run, "main", defaults)
-            .then((role) => withoutDeclinedModels(deps, run, role.backups))
-            .catch((error: unknown) => {
-              getLogger().warn("Backup models could not be loaded", { runId: run.id, error });
-              return [];
-            }));
+      loadRole().then((role) => withoutDeclinedModels(deps, run, role.backups)));
+  /**
+   * The models a running turn may switch to. The member's own first choice leads: a turn that
+   * started on another model (a bot's own, a leftover id the provider rejects) lands on their
+   * main model rather than its backup. Against a turn already running that model the loader
+   * filters it out, so this order costs nothing on the ordinary path.
+   */
+  const loadRuntime = () =>
+    (runtimeChoices ??=
+      loadRole().then((role) =>
+        withoutDeclinedModels(
+          deps,
+          run,
+          role.primary ? [role.primary, ...role.backups] : role.backups,
+        ),
+      ));
   // Backups that could not start here are not offered again once the model runs.
   const unavailable = new Set<ModelRoleChoice>();
   // A main model with no connection, or whose provider refused its sign-in, runs on the
@@ -81,7 +101,7 @@ export function runModelBackups(
     }
     return undefined;
   };
-  return { load, unavailable, startOnBackup };
+  return { load, loadRuntime, unavailable, startOnBackup };
 }
 
 /**

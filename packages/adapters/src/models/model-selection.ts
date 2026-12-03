@@ -81,6 +81,8 @@ async function credentialLiveListsModel(
   modelId: string,
   codex?: CodexLiveCatalog,
   reads?: CatalogReads,
+  /** Check only the provider's listing: a saved choice cannot vouch for itself. */
+  ignoreSaved = false,
 ): Promise<boolean> {
   if (
     await providerLiveListsModel(
@@ -92,6 +94,7 @@ async function credentialLiveListsModel(
       modelId,
       undefined,
       reads,
+      ignoreSaved,
     )
   )
     return true;
@@ -853,6 +856,8 @@ export async function validateBotModelChange(
         provider,
         model,
         deps.codexCatalog,
+        undefined,
+        true,
       ));
     if (provider === OPENAI_COMPATIBLE_PROVIDER_ID) {
       const error = await validateConnectedModelChoice(

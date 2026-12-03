@@ -98,3 +98,30 @@ it("leaves out a backup whose provider the member declined in the Space", async 
   const backups = await runModelBackups(deps, run, {}, false, vi.fn()).load();
   expect(backups.map((choice) => choice.modelId)).toEqual(["fixture-kept"]);
 });
+
+it("offers the member's own main model first to a turn that started on another", async () => {
+  const deps = {
+    prisma: {
+      userModelRoleChoice: {
+        findMany: async () => [
+          { provider: "anthropic", modelId: "fixture-primary", position: 0 },
+          { provider: "openai", modelId: "fixture-backup", position: 1 },
+        ],
+      },
+      spaceSettingOverride: { findUnique: async () => null },
+      aiDataDecline: { findMany: async () => [] },
+      userModelPreference: { findMany: async () => [] },
+      userModelCredential: { findMany: async () => [] },
+    },
+    billingEnabled: false,
+  } as unknown as ExecutorDeps;
+  const run = { id: "run", userId: "user", spaceId: "space", modelPinned: false };
+  const backups = runModelBackups(deps, run, {}, false, vi.fn());
+  // Starting a run still uses the backups alone: the primary was just tried.
+  expect((await backups.load()).map((choice) => choice.modelId)).toEqual(["fixture-backup"]);
+  // Switching away from another model falls back on the member's own first choice.
+  expect((await backups.loadRuntime()).map((choice) => choice.modelId)).toEqual([
+    "fixture-primary",
+    "fixture-backup",
+  ]);
+});

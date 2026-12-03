@@ -299,6 +299,8 @@ export async function providerLiveListsModel(
   modelId: string,
   cache = providerCatalogCache,
   reads?: CatalogReads,
+  /** Check only what the provider lists: a saved choice cannot vouch for itself. */
+  ignoreSaved = false,
 ): Promise<boolean> {
   provider = canonicalPiProviderId(provider);
   if (
@@ -317,6 +319,8 @@ export async function providerLiveListsModel(
   const ids = await readSecretCatalog(cache, secrets, provider, row);
   if (!ids) return false;
   if (ids.includes(modelId)) return true;
+  // A model saved before is not evidence the provider still serves it.
+  if (ignoreSaved) return false;
   const selections = await readOnce(reads, `selections:${userId}`, () =>
     savedCatalogSelections(prisma, userId),
   );

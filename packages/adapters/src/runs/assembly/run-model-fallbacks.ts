@@ -37,8 +37,9 @@ export async function loadModelFallbacks(
     spaceId: run.spaceId,
     userId: run.userId,
   });
-  // The running model is not its own backup, unless another account serves it.
-  const fallbackModels = (await backups.load()).filter(
+  // The member's own first choice leads the candidates, then their backups; the running model
+  // is not its own backup, unless another account serves it.
+  const fallbackModels = (await backups.loadRuntime()).filter(
     (candidate) =>
       !backups.unavailable.has(candidate) &&
       (candidate.provider !== runModelProvider ||
