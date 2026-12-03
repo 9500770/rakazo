@@ -271,8 +271,8 @@ describeBreakdown("usage.breakdown", () => {
     });
     const cached = await get({ range: "30d", botId: alpha.id });
     expect(cached.models.find((m) => m.model === "caching")?.cachedTokens).toBe(42);
-    expect(cached.models.find((m) => m.model === "m1")?.cachedTokens).toBeNull();
-    // One call without the figure makes the model's sum unknown, even beside measured ones.
+    expect(cached.models.find((m) => m.model === "m1")?.cachedTokens).toBe(0);
+    // A call that reported no cache figure counts as none, so the sum stays a number.
     await prisma.usageRecord.createMany({
       data: [5, null].map((cacheReadTokens) => ({
         ...owner,
@@ -288,8 +288,8 @@ describeBreakdown("usage.breakdown", () => {
       })),
     });
     const mixedCache = await get({ range: "30d", botId: alpha.id });
-    expect(mixedCache.models.find((m) => m.model === "mixed-cache")?.cachedTokens).toBeNull();
-    // A row from before cache reads were measured holds a zero and no total: still unknown.
+    expect(mixedCache.models.find((m) => m.model === "mixed-cache")?.cachedTokens).toBe(5);
+    // A row from before cache reads were measured holds a zero and no total: it counts as none.
     await prisma.usageRecord.create({
       data: {
         ...owner,
@@ -304,7 +304,7 @@ describeBreakdown("usage.breakdown", () => {
       },
     });
     const older = await get({ range: "30d", botId: alpha.id });
-    expect(older.models.find((m) => m.model === "caching")?.cachedTokens).toBeNull();
+    expect(older.models.find((m) => m.model === "caching")?.cachedTokens).toBe(42);
 
     const elsewhere = await rpc<UsageBreakdown>(app, other, "usage/breakdown", { range: "all" });
     expect(summary(elsewhere)).toEqual({ runs: 1, calls: 1, tokens: 1_000_000 });
@@ -491,7 +491,7 @@ describeBreakdown("usage.breakdown", () => {
     expect(usage.models.find((model) => model.model === "lab/draw")).toMatchObject({
       inputTokens: null,
       outputTokens: null,
-      cachedTokens: null,
+      cachedTokens: 0,
     });
     expect(usage.models.find((model) => model.model === "lab/sketch")?.costUsd).toBeNull();
     const summary = await rpc<UsageSummary>(app, cookie, "usage/summary");

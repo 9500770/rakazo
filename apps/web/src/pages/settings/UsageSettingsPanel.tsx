@@ -79,7 +79,9 @@ export function UsageSettingsPanel({ panelRef }: { panelRef?: RefObject<HTMLDivE
 
   const count = new Intl.NumberFormat(i18n.locale);
   const usd = new Intl.NumberFormat(i18n.locale, { style: "currency", currency: "USD" });
-  const number = (value: number | null | undefined) => (value == null ? "—" : count.format(value));
+  // A figure that adds up only the calls that reported it is shown as a floor, with a plus.
+  const number = (value: number | null | undefined, partial?: boolean) =>
+    value == null ? "—" : `${count.format(value)}${partial ? "+" : ""}`;
   const cost = (value: number | null | undefined, partial?: boolean) =>
     value == null
       ? "—"
@@ -217,7 +219,7 @@ export function UsageSettingsPanel({ panelRef }: { panelRef?: RefObject<HTMLDivE
           { label: t`Runs`, value: number(totals?.runs) },
           {
             label: t`Tokens`,
-            value: `${number(totals?.totalTokens)}${totals?.tokensPartial ? "+" : ""}`,
+            value: number(totals?.totalTokens, totals?.tokensPartial),
           },
           { label: t`Cost`, value: cost(totals?.costUsd, totals?.costPartial) },
         ].map((stat) => (
@@ -244,7 +246,7 @@ export function UsageSettingsPanel({ panelRef }: { panelRef?: RefObject<HTMLDivE
                 : value === 0
                   ? 0
                   : Math.max(4, Math.round((value / maxTokens) * 100));
-              const label = t`${dayLabel(point.date)}: ${number(point.totalTokens)} tokens, ${cost(point.costUsd)}`;
+              const label = t`${dayLabel(point.date)}: ${number(point.totalTokens, point.tokensPartial)} tokens, ${cost(point.costUsd, point.costPartial)}`;
               return (
                 <Tooltip key={point.date}>
                   <TooltipTrigger

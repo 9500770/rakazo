@@ -235,12 +235,31 @@ async function breakdown(
   })();
 
   type Point = ReturnType<typeof totalsOf>;
-  const points = new Map(row.days.map((point) => [days[point.day - 1], totalsOf(point, 0)]));
+  type DayPoint = Point & { tokensPartial?: boolean; costPartial?: boolean };
+  // A day sums what its calls reported and says so, the same way the totals card does, so a
+  // call that reported nothing leaves a floor instead of a dash.
+  const dayTotals = (point: Measures): DayPoint => {
+    const tokensPartial = !point.totalComplete && point.totalTokens !== null;
+    const costPartial = !point.costComplete && point.costUsd !== null;
+    return {
+      ...totalsOf(
+        {
+          ...point,
+          totalComplete: point.totalComplete || tokensPartial,
+          costComplete: point.costComplete || costPartial,
+        },
+        0,
+      ),
+      ...(tokensPartial ? { tokensPartial } : {}),
+      ...(costPartial ? { costPartial } : {}),
+    };
+  };
+  const points = new Map(row.days.map((point) => [days[point.day - 1], dayTotals(point)]));
   const overTimeUnit =
     input.range === "all" && Date.parse(lastDay) - Date.parse(firstDay) > 60 * DAY_MS
       ? "month"
       : "day";
-  const empty: Point = {
+  const empty: DayPoint = {
     modelCalls: 0,
     inputTokens: 0,
     outputTokens: 0,
@@ -248,7 +267,7 @@ async function breakdown(
     costUsd: 0,
   };
   const add = (a: number | null, b: number | null) => (a == null || b == null ? null : a + b);
-  const overTime: ({ date: string } & Point)[] = [];
+  const overTime: ({ date: string } & DayPoint)[] = [];
   // Every day or month in the range gets a point, so quiet stretches show as gaps.
   for (const day of row.days.length > 0 ? days : []) {
     const date = overTimeUnit === "month" ? `${day.slice(0, 7)}-01` : day;
@@ -263,6 +282,8 @@ async function breakdown(
     last.outputTokens = add(last.outputTokens, point.outputTokens);
     last.totalTokens = add(last.totalTokens, point.totalTokens);
     last.costUsd = add(last.costUsd, point.costUsd);
+    if (point.tokensPartial) last.tokensPartial = true;
+    if (point.costPartial) last.costPartial = true;
   }
 
   return {
@@ -288,7 +309,8 @@ async function breakdown(
         }),
         ...(tokensPartial ? { tokensPartial } : {}),
         ...(costPartial ? { costPartial } : {}),
-        cachedTokens: complete(model.cachedTokens, model.cachedComplete),
+        // A call that reported no cache figure counts as none, so the column stays a number.
+        cachedTokens: model.cachedTokens ?? 0,
       };
     }),
     routines: row.routines.map((routine) => ({
