@@ -32,14 +32,15 @@ const posixOnly = {
 
 // The workspace packages are consumed as source here, so the bundle does not need a link step.
 const workspace = {
-  "@rakazo/adapters/user-device-client": "packages/adapters/src/user-device-client.ts",
-  "@rakazo/adapters/host-computer-runner": "packages/adapters/src/host-computer-runner.ts",
-  "@rakazo/adapters/host-computer-protocol": "packages/adapters/src/host-computer-protocol.ts",
-  "@rakazo/adapters/desktop-sandbox": "packages/adapters/src/desktop-sandbox.ts",
-  "@rakazo/contracts/network-host": "packages/contracts/src/network-host.ts",
+  "@rakazo/adapters/user-device-client": "packages/adapters/src/devices/transport/user-device-client.ts",
+  "@rakazo/adapters/host-computer-runner": "packages/adapters/src/computers/host/host-computer-runner.ts",
+  "@rakazo/adapters/host-computer-protocol": "packages/adapters/src/computers/host/host-computer-protocol.ts",
+  "@rakazo/adapters/desktop-sandbox": "packages/adapters/src/providers/computer/desktop/desktop-sandbox.ts",
+  "@rakazo/contracts/network-host": "packages/contracts/src/clients/network-host.ts",
   "@rakazo/contracts": "packages/contracts/src/index.ts",
   "@rakazo/core": "packages/core/src/index.ts",
   "@rakazo/core/node/desktop-runtime": "packages/core/src/node/desktop-runtime.ts",
+  "@rakazo/core/node/sandbox-command": "packages/core/src/node/sandbox-command.ts",
   "@rakazo/adapter-kit": "packages/adapter-kit/src/index.ts",
 };
 
