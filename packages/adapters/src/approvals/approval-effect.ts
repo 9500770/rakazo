@@ -8,13 +8,23 @@ import { argumentGiven } from "../bots/update-bot-patch.js";
 export type ApprovalPausedToolResult = AgentToolExecutionResult & { terminate: true };
 
 const internalTermination = Symbol("internalTermination");
+const internalAgentToolResultMark = Symbol("internalAgentToolResult");
+
+/** Mark a tool result as produced internally so external connectors cannot spoof `agent_tool_result`. */
+export function internalAgentToolResult<T extends AgentToolExecutionResult>(result: T): T {
+  return Object.assign(result, { [internalAgentToolResultMark]: true });
+}
+
+export function isInternalAgentToolResult(result: unknown): boolean {
+  return !!result && typeof result === "object" && internalAgentToolResultMark in result;
+}
 
 export const OWNER_SETTINGS_REFUSAL_REPLY =
   "I can't change that here. Make the change in Settings, or ask me again in a fresh chat.";
 
 /** Preserve trusted control provenance across result copies without exposing it in JSON. */
 export function internalTerminatingResult<T extends AgentToolExecutionResult>(result: T): T {
-  return Object.assign(result, { [internalTermination]: true });
+  return internalAgentToolResult(Object.assign(result, { [internalTermination]: true }));
 }
 
 export function isInternalTermination(result: unknown): boolean {
@@ -236,6 +246,13 @@ export function boundDirectApprovalDetails(
     route: route as BoundApprovalRoute,
     args: payload.args as Record<string, unknown>,
   };
+}
+
+export function approvalRequestRoute(request: unknown, marker: string) {
+  return (
+    boundDirectApprovalDetails(request, marker)?.route ??
+    catalogApprovalDetails(request, marker)?.route
+  );
 }
 
 export function approvalRoutesMatch(

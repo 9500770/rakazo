@@ -1,6 +1,6 @@
 import type { ConnectorCall, ConnectorTool } from "@rakazo/adapter-kit";
 import { BOT_INSTRUCTIONS_MAX_LENGTH, BotSecretAuth, OneTimeCodeTarget } from "@rakazo/contracts";
-import { approvalCardExpires, redactSecrets } from "@rakazo/core";
+import { approvalCardExpires, redactSecrets, textEditsGiven } from "@rakazo/core";
 import { runLoginKind } from "@rakazo/db";
 import type { FleetCardSummary } from "../../approvals/approval-ask.js";
 import type { TerminatingToolResult } from "../../approvals/approval-effect.js";
@@ -27,6 +27,11 @@ import {
 } from "../../bots/update-bot-patch.js";
 import { validCloudAgentArgs } from "../../cloud-agents/cloud-agent-tools.js";
 import { externalLoginUseRefusal } from "../../credential-providers/external-login-use.js";
+import { resolvePhoneTarget } from "../../devices/tools/phone-app-usage.js";
+import {
+  PHONE_APP_USAGE_TOOL,
+  phoneAppUsageArgs,
+} from "../../devices/tools/phone-app-usage.tool-definition.js";
 import { sanitizeConnectorError } from "../../integrations/connector-safety.js";
 import { paidRequestEffect, restorePaidRequest } from "../../payments/paid-request.js";
 import type { PurchaseApproval, UncheckedPress } from "../../payments/purchase-gate.js";
@@ -50,6 +55,7 @@ import {
   vaultCardUseOf,
   vaultLoginUseOf,
 } from "../../secrets/vault/vault-card-use.js";
+import { attachFileWithScreenshot } from "../../tools/builtin-computer.tool-definition.js";
 import {
   isFleetApprovalTool,
   modelLabel,
@@ -61,6 +67,7 @@ import { SCHEDULE_TOOL_NAMES } from "../../tools/schedule-tools.js";
 import { SKILL_TOOL_NAMES } from "../../tools/skill-tools.js";
 import type { RunContext } from "../assembly/run-context.js";
 import {
+  isRunTainted,
   markReadOutsideContent,
   neverAsks,
   OWN_INSTRUCTIONS_BASELINE_UNKNOWN_ERROR,
@@ -74,6 +81,7 @@ import { fleetPrepareDeps } from "../turn/run-model.js";
 import { refusal } from "../turn/tool-refusal.js";
 import { BUILTIN_AGENT_TOOL_NAMES, FLEET_WRITE_TOOL_NAMES_SET } from "./run-tool-selection.js";
 import { holdSharedPageSave } from "./run-tools-pages.js";
+import { preparePlaceCall } from "./run-tools-phone-calls.js";
 import { scheduleCreateRefusal, scheduleUpdatePreview } from "./run-tools-tasks.js";
 import { USER_COMPUTER_TOOLS } from "./run-tools-user-computer.js";
 
@@ -108,6 +116,30 @@ export interface ToolRequest {
 }
 
 type ToolError = { error: string };
+
+/**
+ * Why the owner's own device is off in this run even though the run is theirs: a routine whose
+ * permission was turned off or edited mid-run, or a routine or webhook task handed to the run.
+ */
+async function ownerDeviceRefusal(
+  ctx: RunContext,
+  device: "computer" | "phone",
+): Promise<string | undefined> {
+  const { prisma } = ctx.deps;
+  if (ctx.source.ownerComputerRoutine && !(await routineRunUsesOwnerComputer(prisma, ctx.run)))
+    return `This routine no longer has permission to use the user's ${device}.`;
+  const handedOver = await prisma.steeringMessage.findFirst({
+    where: {
+      runId: ctx.runId,
+      claimedAt: { not: null },
+      originTrigger: { in: ["routine", "webhook"] },
+    },
+    select: { id: true, originTrigger: true },
+  });
+  if (!handedOver) return undefined;
+  const joined = handedOver.originTrigger === "webhook" ? "A webhook" : "A routine";
+  return `${joined} joined this run, so the user's ${device} is off until the run ends.`;
+}
 
 /** A prepare-step refusal: a plain error, or a result that ends the turn on a repeat. */
 type PrepareRefusal = ToolError | TerminatingToolResult;
@@ -420,6 +452,22 @@ export async function prepareToolRequest(
   // A bot that archived itself only finishes its reply; retrying its own archive still reconciles.
   if ((ctx.state.selfArchived || bot.archivedAt) && !archivesItself(bot, name, args))
     return refusal("bot_archived", "You are archived, so no more tools can run. Send your reply.");
+  if (name === "attach_file" && args.screenshot === true) {
+    if (!ctx.tools.builtins.includes(attachFileWithScreenshot)) {
+      return refusal(
+        "screenshot_unavailable",
+        "Screenshot attachments are unavailable in this run.",
+      );
+    }
+    if (args.path != null && args.path !== "") {
+      return refusal("screenshot_with_path", "Choose either a workspace path or a screenshot.");
+    }
+    // An outside request for the live screen needs review even if regular attachments are allowed.
+    if (!ctx.source.ownerStartedRun || (await isRunTainted(ctx))) {
+      request.heldForApproval = true;
+      request.ignoresAllowRules = true;
+    }
+  }
   if (
     (SCHEDULE_TOOL_NAMES.has(name) || SKILL_TOOL_NAMES.has(name) || name === "remove_mcp_server") &&
     (ctx.source.messagingChannelRun ||
@@ -446,31 +494,21 @@ export async function prepareToolRequest(
       );
     if (isSubagentToolExecution(executionId))
       return refusal("helper_user_computer", "Helpers cannot use the user's computer.");
-    // Turning the switch off or editing the routine mid-run ends its use of the computer.
-    if (
-      ctx.source.ownerComputerRoutine &&
-      !(await routineRunUsesOwnerComputer(deps.prisma, ctx.run))
-    )
-      return refusal(
-        "user_computer_unavailable",
-        "This routine no longer has permission to use the user's computer.",
-      );
-    // Routines and webhooks reach no one's computer, including through a run they were handed to.
-    const handedOver = await deps.prisma.steeringMessage.findFirst({
-      where: {
-        runId: ctx.runId,
-        claimedAt: { not: null },
-        originTrigger: { in: ["routine", "webhook"] },
-      },
-      select: { id: true, originTrigger: true },
-    });
-    if (handedOver)
-      return refusal(
-        "user_computer_unavailable",
-        handedOver.originTrigger === "webhook"
-          ? "A webhook joined this run, so the user's computer is off until the run ends."
-          : "A routine joined this run, so the user's computer is off until the run ends.",
-      );
+    const refused = await ownerDeviceRefusal(ctx, "computer");
+    if (refused) return refusal("user_computer_unavailable", refused);
+  }
+  if (name === PHONE_APP_USAGE_TOOL) {
+    const owner = ctx.source.userComputerOwner;
+    if (!owner || isSubagentToolExecution(executionId))
+      return refusal("phone_unavailable", "The user's phone is not available in this run.");
+    const refused = await ownerDeviceRefusal(ctx, "phone");
+    if (refused) return refusal("phone_unavailable", refused);
+    const input = phoneAppUsageArgs.safeParse(args);
+    if (!input.success) return refusal("phone_args_invalid", input.error.issues[0]!.message);
+    const target = await resolvePhoneTarget(deps.prisma, owner, input.data.phone);
+    if ("error" in target) return refusal("phone_unavailable", target.error);
+    args = { ...input.data, phone: target.deviceId };
+    request.effectRequest = args;
   }
   if (name === USER_COMPUTER_POLICY_TOOL) {
     // A routine, channel or webhook never widens (or narrows) what a bot may reach: only the
@@ -500,6 +538,11 @@ export async function prepareToolRequest(
     args = rest;
   }
   const managedRoutines = reachesManagedRoutines(name, args);
+  if (
+    ctx.privateMemberUserId &&
+    (managedRoutines || (name === "update_bot" && argumentGiven(args.bot_id)))
+  )
+    return refusal("private_chat_other_bot", "A private chat reaches only this bot.");
   const fleetWrite =
     FLEET_WRITE_TOOL_NAMES_SET.has(name) ||
     name === "archive_bot" ||
@@ -543,6 +586,13 @@ export async function prepareToolRequest(
     if (managedRoutines && nextApprovedTool !== name) {
       const target = await resolveBot(deps.prisma, ctx.fleetRun, args);
       if ("error" in target) return refusal("bot_management_request_invalid", target.error);
+      // Whether an edit's text is found would tell a run nobody is watching what another bot's
+      // prompt holds, before any card.
+      if (target.id !== bot.id && unattended && textEditsGiven(args.promptEdits))
+        return refusal(
+          "bot_management_request_invalid",
+          "promptEdits needs a run the owner started. Send the whole prompt instead.",
+        );
       const { bot_id: _id, bot_name: _name, ...rest } = args;
       args = target.id === bot.id ? rest : { ...rest, bot_id: target.id, bot_name: target.name };
     }
@@ -577,6 +627,11 @@ export async function prepareToolRequest(
         }
       }
     }
+  }
+  if (name === "place_call" && nextApprovedTool !== name) {
+    const prepared = await preparePlaceCall(ctx, args);
+    if ("error" in prepared) return prepared;
+    ({ args, summary: request.fleetSummary } = prepared);
   }
   if (name === "update_preferences") request.settingsChange = true;
   if (name === "save_page") {
@@ -734,6 +789,7 @@ export async function prepareToolRequest(
     name === "update_bot" ||
     name === "schedule_create" ||
     name === "schedule_update" ||
+    name === "place_call" ||
     isFleetApprovalTool(name)
   )
     request.effectRequest = args;

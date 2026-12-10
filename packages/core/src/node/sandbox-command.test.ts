@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   backgroundCommandCeilingMs,
+  BoundedCommandOutput,
   boundedSandboxCommandTimeoutMs,
   DEFAULT_BACKGROUND_COMMAND_CEILING_MS,
+  COMMAND_OUTPUT_OMITTED,
   DEFAULT_SANDBOX_COMMAND_TIMEOUT_MS,
   MAX_SANDBOX_COMMAND_TIMEOUT_MS,
   sandboxCommandTimeoutExceedsMax,
@@ -66,5 +68,13 @@ describe("sandbox command timeout", () => {
         SANDBOX_BACKGROUND_CEILING_MS: String(MAX_SANDBOX_COMMAND_TIMEOUT_MS + 1),
       }),
     ).toBe(DEFAULT_BACKGROUND_COMMAND_CEILING_MS);
+  });
+});
+
+describe("BoundedCommandOutput", () => {
+  it("does not split a surrogate pair at either cut", () => {
+    const output = new BoundedCommandOutput(4);
+    output.append(`abc😀${"x".repeat(20)}😀def`);
+    expect(output.text()).toBe(`abc${COMMAND_OUTPUT_OMITTED}def`);
   });
 });

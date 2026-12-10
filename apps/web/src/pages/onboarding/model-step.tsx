@@ -44,7 +44,6 @@ export function ModelStep({ model, fieldId }: { model: OnboardingModel; fieldId:
     needsGateway,
     needsProject,
     needsRouting,
-    notice,
     provider,
     providerItems,
     providerOptions,
@@ -215,11 +214,6 @@ export function ModelStep({ model, fieldId }: { model: OnboardingModel; fieldId:
           ) : null}
         </>
       ) : null}
-      {notice ? (
-        <p className="mt-3 text-body text-success" role="status">
-          {notice}
-        </p>
-      ) : null}
       {error ? <p className="mt-3 text-body text-destructive">{error}</p> : null}
       <Button
         className="mt-6"
@@ -305,7 +299,7 @@ function CompatibleModelSelection({ model }: { model: OnboardingModel }) {
             className="mt-2 px-0 text-muted-foreground"
             onClick={() => {
               setManualModelId(false);
-              setModelId(probeModels[0] ?? "");
+              setModelId("");
             }}
           >
             <Trans>Use a found model</Trans>

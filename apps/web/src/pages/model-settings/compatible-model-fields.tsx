@@ -1,6 +1,11 @@
 import { Plural, Trans, useLingui } from "@lingui/react/macro";
 import { useListSearch } from "@rakazo/chat-ui/hooks";
-import { isUnlistedCompatibleModel, toggleEnabledModelId } from "@rakazo/core";
+import {
+  isUnlistedCompatibleModel,
+  offersFoundModels,
+  sameCompatibleModelEndpoint,
+  toggleEnabledModelId,
+} from "@rakazo/core";
 import {
   Button,
   Checkbox,
@@ -12,8 +17,11 @@ import {
 } from "@rakazo/ui-web";
 import type { ReactNode } from "react";
 import { ModelHeadersEditor } from "../../components/models/ModelHeadersEditor";
+import { Notice } from "../../components/Notice";
 
 import type { ModelSettingsState } from "./use-model-settings";
+
+const OTHER_MODEL = "__rakazo_custom_model__";
 
 export function CompatibleModelFields({
   keyField,
@@ -31,6 +39,8 @@ export function CompatibleModelFields({
   endpointPreset,
   modelId,
   setModelId,
+  typingAt,
+  setTypingAt,
   discoverModels,
   probeError,
   probeModels,
@@ -38,7 +48,6 @@ export function CompatibleModelFields({
   selectionRevisionRef,
   setEnabledModelIds,
   setError,
-  setNotice,
   updateApiProtocol,
   updateBaseUrl,
 }: Pick<
@@ -57,6 +66,8 @@ export function CompatibleModelFields({
   | "endpointPreset"
   | "modelId"
   | "setModelId"
+  | "typingAt"
+  | "setTypingAt"
   | "discoverModels"
   | "probeError"
   | "probeModels"
@@ -64,7 +75,6 @@ export function CompatibleModelFields({
   | "selectionRevisionRef"
   | "setEnabledModelIds"
   | "setError"
-  | "setNotice"
   | "updateApiProtocol"
   | "updateBaseUrl"
 > & { keyField?: ReactNode }) {
@@ -81,6 +91,11 @@ export function CompatibleModelFields({
     selectedIds: [modelId, ...enabledModelIds],
   });
   const hasSearchQuery = query.trim().length > 0;
+  const listed = offersFoundModels(
+    compatibleRows,
+    modelId,
+    typingAt !== null && sameCompatibleModelEndpoint(typingAt, baseUrl),
+  );
   return (
     <div className="block text-body text-muted-foreground">
       {endpointPreset ? null : (
@@ -103,22 +118,23 @@ export function CompatibleModelFields({
         <span>
           <Trans>Model</Trans>
         </span>
-        {compatibleRows.includes(modelId) ? (
+        {listed ? (
           <OptionSelect
             size="lg"
             className="mt-2 text-foreground"
-            value={modelId}
+            value={modelId || null}
+            placeholder={t`Choose a model`}
             onValueChange={(value) => {
               cancelOAuthAttempt("replaced");
               selectionRevisionRef.current += 1;
-              setModelId(value);
+              setTypingAt(value === OTHER_MODEL ? baseUrl : null);
+              setModelId(value === OTHER_MODEL ? "" : value);
               setError(null);
-              setNotice(null);
             }}
             aria-label={t`Models from server`}
             options={[
               ...compatibleRows.map((id) => ({ value: id, label: id })),
-              { value: "", label: t`Other model…` },
+              { value: OTHER_MODEL, label: t`Other model…` },
             ]}
           />
         ) : (
@@ -127,9 +143,9 @@ export function CompatibleModelFields({
             onChange={(event) => {
               cancelOAuthAttempt("replaced");
               selectionRevisionRef.current += 1;
+              setTypingAt(baseUrl);
               setModelId(event.target.value);
               setError(null);
-              setNotice(null);
             }}
             aria-label={t`Model id`}
             placeholder="exact-model-id"
@@ -165,7 +181,6 @@ export function CompatibleModelFields({
                     onCheckedChange={(checked) => {
                       selectionRevisionRef.current += 1;
                       setEnabledModelIds((current) => toggleEnabledModelId(current, id, checked));
-                      setNotice(null);
                     }}
                   />
                   <span className="min-w-0 break-all">{id}</span>
@@ -179,13 +194,15 @@ export function CompatibleModelFields({
             </div>
           </Disclosure>
         ) : null}
-        {probeModels.length && !compatibleRows.includes(modelId) ? (
+        {compatibleRows.length && !listed ? (
           <Button
             type="button"
             variant="link"
             className="mt-2 h-auto px-0 text-body-sm leading-[1.5] text-muted-foreground underline"
             onClick={() => {
-              setModelId(probeModels[0] ?? "");
+              selectionRevisionRef.current += 1;
+              setTypingAt(null);
+              setModelId("");
             }}
           >
             <Trans>Use a found model</Trans>
@@ -203,14 +220,12 @@ export function CompatibleModelFields({
         </p>
       ) : null}
       {probeError ? (
-        <div className="mt-2 flex flex-wrap items-center gap-2">
-          <p className="text-destructive" role="status">
-            {probeError}
-          </p>
-          <Button type="button" variant="outline" size="xs" onClick={discoverModels}>
+        <Notice tone="error" className="mt-2">
+          <span>{probeError}</span>{" "}
+          <Button type="button" variant="text" onClick={discoverModels}>
             <Trans>Try again</Trans>
           </Button>
-        </div>
+        </Notice>
       ) : null}
       {!endpointPreset || credential ? (
         <Disclosure className="mt-4 text-body text-muted-foreground" summary={t`Advanced`}>
@@ -227,7 +242,6 @@ export function CompatibleModelFields({
                   selectionRevisionRef.current += 1;
                   updateApiProtocol(value);
                   setError(null);
-                  setNotice(null);
                 }}
                 aria-label={t`Protocol`}
                 options={[
@@ -246,7 +260,6 @@ export function CompatibleModelFields({
             onChange={(rows) => {
               setHeaderRows(rows);
               resetOpenAiCompatibleProbe();
-              setNotice(null);
             }}
           />
         </Disclosure>
