@@ -159,7 +159,14 @@ describe.skipIf(!databaseUrl)("host computer allow in this space", () => {
       run: { spaceId: run.spaceId, userId: run.userId, trigger: "user" },
     } as unknown as RunContext;
     return runAsTenant({ spaceId: run.spaceId, userId: run.userId }, () =>
-      userComputerGate(ctx, false, "user_computer_observe", { app: "Notepad" }, "ask"),
+      userComputerGate(ctx, {
+        blocked: false,
+        name: "user_computer_observe",
+        args: { app: "Notepad" },
+        resolved: { decision: "ask", source: "default", matchingRules: [], decisiveRules: [] },
+        mode: "ask",
+        checkerConfigured: false,
+      }),
     );
   }
 

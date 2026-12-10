@@ -470,9 +470,10 @@ export async function gateToolCall(
           mode: spaceMode,
           mandatory: mandatoryInAnyRun,
           steerable:
-            guardedInNeverAsk && spaceMode === "never"
-              ? !ctx.source.ownerStartedRun || (await isRunTainted(ctx))
-              : undefined,
+            spaceMode === "never" &&
+            (outsideScreenshot ||
+              ((name === "respond_agent_connection" || name === "place_call") &&
+                (!ctx.source.ownerStartedRun || (await isRunTainted(ctx))))),
           consequential: requiresApprovalByDefault,
           reviewOnly,
           checkerConfigured,

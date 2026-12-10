@@ -103,8 +103,10 @@ export function replyGuidanceForOfferedTools(
   disabled?: ReadonlySet<string>,
 ): string | undefined {
   if (disabled?.has("save_page")) guidance = guidance.replace(LONG_AS_PAGE, LONG_AS_MESSAGES);
-  if (!disabled?.has("message_user")) return guidance;
-  if (guidance === longWorkProgressGuidance()) {
+  if (
+    guidance === longWorkProgressGuidance() &&
+    (disabled?.has("message_user") || disabled?.has("ask_user"))
+  ) {
     const askUserOffered = !disabled?.has("ask_user");
     return disabled?.has("message_user")
       ? `${answerBeforeAsk(askUserOffered)} ${FINAL_ANSWER_IN_REPLY}`

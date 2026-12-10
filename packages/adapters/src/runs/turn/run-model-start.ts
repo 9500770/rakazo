@@ -40,6 +40,11 @@ export function runModelBackups(
 ) {
   let backupChoices: Promise<ModelRoleChoice[]> | undefined;
   let runtimeChoices: Promise<ModelRoleChoice[]> | undefined;
+  // The member's own model was tried and could not start, so it is no fallback for this turn.
+  let primaryFailed = false;
+  const markPrimaryFailed = () => {
+    primaryFailed = true;
+  };
   let roleChoices:
     | Promise<{ primary: ModelRoleChoice | null; backups: ModelRoleChoice[] }>
     | undefined;
@@ -54,7 +59,14 @@ export function runModelBackups(
           }));
   const load = () =>
     (backupChoices ??=
-      loadRole().then((role) => withoutDeclinedModels(deps, run, role.backups)));
+      scripted || fixedPrimaryConnection
+        ? Promise.resolve([])
+        : loadRole()
+            .then((role) => withoutDeclinedModels(deps, run, role.backups))
+            .catch((error: unknown) => {
+              getLogger().warn("Backup models could not be loaded", { runId: run.id, error });
+              return [];
+            }));
   /**
    * The models a running turn may switch to. The member's own first choice leads: a turn that
    * started on another model (a bot's own, a leftover id the provider rejects) lands on their
@@ -63,13 +75,20 @@ export function runModelBackups(
    */
   const loadRuntime = () =>
     (runtimeChoices ??=
-      loadRole().then((role) =>
-        withoutDeclinedModels(
-          deps,
-          run,
-          role.primary ? [role.primary, ...role.backups] : role.backups,
-        ),
-      ));
+      scripted || fixedPrimaryConnection
+        ? Promise.resolve([])
+        : loadRole()
+            .then((role) =>
+              withoutDeclinedModels(
+                deps,
+                run,
+                role.primary && !primaryFailed ? [role.primary, ...role.backups] : role.backups,
+              ),
+            )
+            .catch((error: unknown) => {
+              getLogger().warn("Model choices could not be loaded", { runId: run.id, error });
+              return [];
+            }));
   // Backups that could not start here are not offered again once the model runs.
   const unavailable = new Set<ModelRoleChoice>();
   // A main model with no connection, or whose provider refused its sign-in, runs on the
@@ -107,7 +126,7 @@ export function runModelBackups(
     }
     return undefined;
   };
-  return { load, loadRuntime, unavailable, startOnBackup };
+  return { load, loadRuntime, unavailable, startOnBackup, markPrimaryFailed };
 }
 
 /**
@@ -187,6 +206,7 @@ export async function startRunModel(
     } catch (error) {
       // An incompatible saved model or a dead (already retired) credential is a
       // configuration error: record it on the run rather than retrying setup.
+      backups.markPrimaryFailed();
       const terminal = isTerminalModelSetupError(error);
       if (!terminal && !isModelCredentialRejected(error)) throw error;
       primaryFailure = {
@@ -199,7 +219,11 @@ export async function startRunModel(
   } else if (await modelAccessDenied()) {
     return { failure: { message: MISSING_MODEL_RUN_ERROR, accountFailure: true } };
   }
+  // No model was selected: the member's own model has no usable connection, so it cannot be
+  // the fallback a later switch lands on.
+  const triedSelection = Boolean(selected.provider && selected.id);
   start ??= await backups.startOnBackup();
+  if (!triedSelection) backups.markPrimaryFailed();
   if (!start) {
     if (retryPrimary) throw retryPrimary;
     return { failure: primaryFailure };
